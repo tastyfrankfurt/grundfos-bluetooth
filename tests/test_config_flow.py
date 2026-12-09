@@ -60,9 +60,16 @@ async def test_pair_refused_shows_error(hass: HomeAssistant) -> None:
 
 async def test_pump_not_visible(hass: HomeAssistant) -> None:
     result = await _start_pair(hass)
-    with patch(f"{FLOW}.bluetooth.async_ble_device_from_address", return_value=None):
+    with (
+        patch(f"{FLOW}.bluetooth.async_ble_device_from_address", return_value=None),
+        patch(
+            f"{FLOW}.bluetooth.async_process_advertisements",
+            side_effect=TimeoutError,
+        ) as wait,
+    ):
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["errors"] == {"base": "not_found"}
+    wait.assert_awaited_once()
 
 
 async def test_list_shows_only_pumps_with_labels(hass: HomeAssistant) -> None:

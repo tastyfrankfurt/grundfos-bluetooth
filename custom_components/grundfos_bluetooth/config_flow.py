@@ -24,6 +24,7 @@ from .grundfos_device import GrundfosDevice
 _LOGGER = logging.getLogger(__name__)
 
 GRUNDFOS_SERVICE_UUID = "0000fe5d-0000-1000-8000-00805f9b34fb"
+DISCOVERY_WAIT = 30  # seconds to wait for the pump to advertise during pairing
 
 
 class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -116,9 +117,7 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         address = self.unique_id
 
         if user_input is not None:
-            ble_device = bluetooth.async_ble_device_from_address(
-                self.hass, address, connectable=True
-            )
+            ble_device = await self._async_wait_for_device(address)
             if ble_device is None:
                 errors["base"] = "not_found"
             else:
@@ -148,6 +147,30 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders={"address": address or ""},
             errors=errors,
         )
+
+    async def _async_wait_for_device(self, address: str) -> Any:
+        """Return the pump's BLEDevice, waiting a while for it to advertise.
+
+        The pump stops advertising while another device (e.g. the Grundfos GO
+        app) is connected, so it may only appear after the user closes the app
+        or presses Connect.
+        """
+        if ble_device := bluetooth.async_ble_device_from_address(
+            self.hass, address, connectable=True
+        ):
+            return ble_device
+        _LOGGER.info("Waiting up to %ss for %s to advertise", DISCOVERY_WAIT, address)
+        try:
+            info = await bluetooth.async_process_advertisements(
+                self.hass,
+                lambda _info: True,
+                {"address": address, "connectable": True},
+                bluetooth.BluetoothScanningMode.ACTIVE,
+                DISCOVERY_WAIT,
+            )
+        except TimeoutError:
+            return None
+        return info.device
 
     async def _async_scan_for_devices(self) -> dict[str, Any]:
         """List nearby Grundfos pumps, strongest signal first.
