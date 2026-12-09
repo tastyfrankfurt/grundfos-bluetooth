@@ -15,6 +15,9 @@ FLOW = "custom_components.grundfos_bluetooth.config_flow"
 
 
 async def _start_pair(hass: HomeAssistant) -> dict:
+    # The real bluetooth integration needs adapters and sockets, which CI lacks.
+    # The flow only calls the patched helpers below, so mark it as loaded.
+    hass.config.components.add("bluetooth")
     with patch(f"{FLOW}.bluetooth.async_discovered_service_info", return_value=[]):
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": config_entries.SOURCE_USER}
