@@ -1,18 +1,25 @@
 """Config flow for Grundfos Bluetooth integration."""
+
 from __future__ import annotations
 
 import logging
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant import config_entries
 from homeassistant.components import bluetooth
 from homeassistant.const import CONF_ADDRESS, CONF_NAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 
-from .const import CONF_SCAN_INTERVAL, DEFAULT_NAME, DEFAULT_SCAN_INTERVAL, DOMAIN
+from .const import (
+    CONF_SCAN_INTERVAL,
+    DEFAULT_NAME,
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+    PENDING_DEVICES,
+)
+from .grundfos_device import GrundfosDevice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,6 +32,7 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize the config flow."""
         self._discovered_devices: dict[str, Any] = {}
+        self._name: str = DEFAULT_NAME
 
     @staticmethod
     @callback
@@ -34,9 +42,7 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Get the options flow for this handler."""
         return OptionsFlowHandler()
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         """Handle the initial step."""
         errors: dict[str, str] = {}
 
@@ -46,14 +52,8 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # Set unique ID to prevent duplicate entries
             await self.async_set_unique_id(address)
             self._abort_if_unique_id_configured()
-
-            return self.async_create_entry(
-                title=user_input.get(CONF_NAME, DEFAULT_NAME),
-                data={
-                    CONF_ADDRESS: address,
-                    CONF_NAME: user_input.get(CONF_NAME, DEFAULT_NAME),
-                },
-            )
+            self._name = user_input.get(CONF_NAME, DEFAULT_NAME)
+            return await self.async_step_pair()
 
         # Scan for Grundfos devices
         discovered = await self._async_scan_for_devices()
@@ -76,10 +76,7 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_ADDRESS): vol.In(
-                        {
-                            addr: f"{info['name']} ({addr})"
-                            for addr, info in discovered.items()
-                        }
+                        {addr: f"{info['name']} ({addr})" for addr, info in discovered.items()}
                     ),
                     vol.Optional(CONF_NAME, default=DEFAULT_NAME): str,
                 }
@@ -87,9 +84,7 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def async_step_bluetooth(
-        self, discovery_info: dict[str, Any]
-    ) -> FlowResult:
+    async def async_step_bluetooth(self, discovery_info: dict[str, Any]) -> FlowResult:
         """Handle bluetooth discovery."""
         address = discovery_info.get("address")
         name = discovery_info.get("name", DEFAULT_NAME)
@@ -105,25 +100,59 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return await self.async_step_confirm()
 
-    async def async_step_confirm(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    async def async_step_confirm(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         """Confirm discovery."""
         if user_input is not None:
-            address = self.unique_id
-            return self.async_create_entry(
-                title=user_input.get(CONF_NAME, DEFAULT_NAME),
-                data={
-                    CONF_ADDRESS: address,
-                    CONF_NAME: user_input.get(CONF_NAME, DEFAULT_NAME),
-                },
-            )
+            self._name = user_input.get(CONF_NAME, DEFAULT_NAME)
+            return await self.async_step_pair()
 
         return self.async_show_form(
             step_id="confirm",
-            data_schema=vol.Schema(
-                {vol.Optional(CONF_NAME, default=DEFAULT_NAME): str}
-            ),
+            data_schema=vol.Schema({vol.Optional(CONF_NAME, default=DEFAULT_NAME): str}),
+        )
+
+    async def async_step_pair(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Ask the user to press Connect on the pump, then bond and handshake.
+
+        The SCALA1 only accepts a new Bluetooth bond while its Connect button
+        LED is flashing. This is a one-time step: once bonded, the integration
+        can reconnect at any time.
+        """
+        errors: dict[str, str] = {}
+        address = self.unique_id
+
+        if user_input is not None:
+            ble_device = bluetooth.async_ble_device_from_address(
+                self.hass, address, connectable=True
+            )
+            if ble_device is None:
+                errors["base"] = "not_found"
+            else:
+                device = GrundfosDevice(ble_device)
+                try:
+                    connected = await device.connect(pair=True)
+                except Exception:  # noqa: BLE001
+                    _LOGGER.exception("Unexpected error pairing with %s", address)
+                    connected = False
+                if not connected:
+                    errors["base"] = "pair_failed"
+                else:
+                    try:
+                        await device.read_device_info()
+                    except Exception as ex:  # noqa: BLE001
+                        _LOGGER.warning("Could not read device info: %s", ex)
+                    self.hass.data.setdefault(DOMAIN, {}).setdefault(PENDING_DEVICES, {})[
+                        address
+                    ] = device
+                    return self.async_create_entry(
+                        title=self._name,
+                        data={CONF_ADDRESS: address, CONF_NAME: self._name},
+                    )
+
+        return self.async_show_form(
+            step_id="pair",
+            description_placeholders={"address": address or ""},
+            errors=errors,
         )
 
     async def _async_scan_for_devices(self) -> dict[str, Any]:
@@ -135,13 +164,14 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             discovered = {}
 
             # Get all bluetooth devices discovered by Home Assistant
-            for service_info in bluetooth.async_discovered_service_info(self.hass, connectable=True):
+            for service_info in bluetooth.async_discovered_service_info(
+                self.hass, connectable=True
+            ):
                 device = service_info.device
                 # Look for Grundfos devices
                 # Based on btsnoop, we can identify by service UUIDs or name
                 if device.name and any(
-                    keyword in device.name.lower()
-                    for keyword in ["grundfos", "scala", "pump"]
+                    keyword in device.name.lower() for keyword in ["grundfos", "scala", "pump"]
                 ):
                     discovered[device.address] = {
                         "name": device.name,
@@ -160,9 +190,7 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class OptionsFlowHandler(config_entries.OptionsFlow):
     """Handle options flow for Grundfos Bluetooth."""
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         """Manage the options."""
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)

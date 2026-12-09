@@ -19,6 +19,14 @@ CONF_SCAN_INTERVAL = "scan_interval"
 DEFAULT_NAME = "Grundfos Pump"
 DEFAULT_SCAN_INTERVAL = 30  # seconds
 
+# The Grundfos GO app sends a keep-alive about every 3 seconds. The pump only
+# accepts a new connection after its Connect button is pressed, so we keep the
+# link open and mirror that.
+KEEP_ALIVE_INTERVAL = 3  # seconds
+
+# hass.data key where the config flow parks the live connection it made
+PENDING_DEVICES = "pending_devices"
+
 # Device info patterns (from btsnoop)
 # Model: SCALA1 3-45 1x230V 50Hz
 # Serial pattern: 99530420

@@ -1,20 +1,20 @@
 """The Grundfos Bluetooth integration."""
+
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import CONF_ADDRESS, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
-from .const import DOMAIN
+from .const import DOMAIN, PENDING_DEVICES
 from .coordinator import GrundfosDataUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.SWITCH]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR, Platform.SWITCH]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -22,6 +22,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _LOGGER.debug("Setting up Grundfos Bluetooth integration")
 
     coordinator = GrundfosDataUpdateCoordinator(hass, entry)
+
+    # The config flow leaves its live, handshaked connection here so we don't
+    # have to make the user press the pump's Connect button a second time.
+    pending = hass.data.get(DOMAIN, {}).get(PENDING_DEVICES, {})
+    if (device := pending.pop(entry.data[CONF_ADDRESS], None)) and device.is_connected:
+        coordinator.adopt_device(device)
 
     try:
         await coordinator.async_config_entry_first_refresh()
