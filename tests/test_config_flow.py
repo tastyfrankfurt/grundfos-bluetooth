@@ -48,14 +48,14 @@ async def test_pair_success(hass: HomeAssistant) -> None:
 
 async def test_pair_refused_shows_error(hass: HomeAssistant) -> None:
     result = await _start_pair(hass)
-    device = MagicMock(connect=AsyncMock(return_value=False))
+    device = MagicMock(connect=AsyncMock(return_value=False), last_error="handshake")
     with (
         patch(f"{FLOW}.bluetooth.async_ble_device_from_address", return_value=MagicMock()),
         patch(f"{FLOW}.GrundfosDevice", return_value=device),
     ):
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {"base": "pair_failed"}
+    assert result["errors"] == {"base": "handshake_failed"}
 
 
 async def test_pump_not_visible(hass: HomeAssistant) -> None:

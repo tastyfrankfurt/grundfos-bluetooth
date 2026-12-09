@@ -128,7 +128,11 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     _LOGGER.exception("Unexpected error pairing with %s", address)
                     connected = False
                 if not connected:
-                    errors["base"] = "pair_failed"
+                    errors["base"] = {
+                        "connect": "cannot_connect",
+                        "handshake": "handshake_failed",
+                    }.get(device.last_error or "", "pair_failed")
+                    _LOGGER.warning("Pairing flow failed at step: %s", device.last_error)
                 else:
                     try:
                         await device.read_device_info()

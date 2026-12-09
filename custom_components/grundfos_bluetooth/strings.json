@@ -22,10 +22,11 @@
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect to the device",
+      "cannot_connect": "Could not open a Bluetooth connection to the pump. Close the Grundfos GO app (or turn off your phone's Bluetooth), make sure the pump is in range of the Raspberry Pi, and try again.",
       "unknown": "Unexpected error occurred",
       "pair_failed": "Pairing failed. Press Connect on the pump so the blue LED flashes, then press Submit again.",
-      "not_found": "Home Assistant did not hear the pump for 30 seconds. Close the Grundfos GO app (or turn off your phone's Bluetooth), press Connect on the pump, check it is within range of the Raspberry Pi, then press Submit again."
+      "not_found": "Home Assistant did not hear the pump for 30 seconds. Close the Grundfos GO app (or turn off your phone's Bluetooth), press Connect on the pump, check it is within range of the Raspberry Pi, then press Submit again.",
+      "handshake_failed": "Connected, but the pump did not answer. It most likely refused encryption because it is not paired yet. Press Connect on the pump so the blue LED flashes, then press Submit again within a few seconds."
     },
     "abort": {
       "already_configured": "Device is already configured",

@@ -34,6 +34,8 @@ class GrundfosDevice:
         self._notification_count = 0
         self._assembler = genibus.FrameAssembler()
         self.pump_address: int | None = None
+        # Which step of connect() failed last: connect, pair, notify, handshake
+        self.last_error: str | None = None
 
         # Grundfos custom service UUIDs (reversed from btsnoop)
         self.service_uuid_1 = "9d41001835d6f4adad60e7bd8dc491c0"
@@ -53,6 +55,7 @@ class GrundfosDevice:
         bonded, later connections need no button press (BlueZ re-encrypts the
         link with the stored key).
         """
+        self.last_error = "connect"
         try:
             _LOGGER.info(
                 "Attempting to connect to %s (name: %s)",
@@ -76,19 +79,22 @@ class GrundfosDevice:
             _LOGGER.debug("GATT services are available via client.services property")
 
             if pair:
+                self.last_error = "pair"
                 _LOGGER.info("Pairing (bonding) with %s", self.ble_device.address)
                 try:
                     await self.client.pair()
-                except (BleakError, NotImplementedError) as ex:
-                    _LOGGER.error(
-                        "Pairing with %s failed: %s. Press Connect on the pump so the "
-                        "blue LED flashes, then try again",
+                    _LOGGER.info("Paired with %s", self.ble_device.address)
+                except Exception as ex:  # noqa: BLE001
+                    # Some stacks refuse an explicit pair(). BlueZ still bonds by
+                    # itself when the pump demands encryption on first access, so
+                    # carry on and let the handshake decide.
+                    _LOGGER.warning(
+                        "Explicit pairing with %s failed (%s: %s); continuing and "
+                        "relying on the pump to request encryption",
                         self.ble_device.address,
+                        type(ex).__name__,
                         ex,
                     )
-                    await self.disconnect()
-                    return False
-                _LOGGER.info("Paired with %s", self.ble_device.address)
 
             # Small delay to let services stabilize
             await asyncio.sleep(0.1)
@@ -96,6 +102,7 @@ class GrundfosDevice:
             # Discover characteristics
             await self._discover_characteristics()
 
+            self.last_error = "notify"
             # Start listening for notifications
             if self._notify_char:
                 try:
@@ -149,10 +156,12 @@ class GrundfosDevice:
                 _LOGGER.warning("No notify characteristic found - notifications disabled")
                 return False
 
-            # GENIBus connect request: this is the "pairing" the app does.
+            # GENIBus connect request, needed after every connect.
+            self.last_error = "handshake"
             if not await self.handshake():
                 await self.disconnect()
                 return False
+            self.last_error = None
 
             _LOGGER.info("Connection to %s fully established and ready", self.ble_device.address)
             return True
