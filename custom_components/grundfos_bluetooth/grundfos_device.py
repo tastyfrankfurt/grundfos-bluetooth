@@ -1,15 +1,14 @@
 """Grundfos Bluetooth device client."""
+
 from __future__ import annotations
 
 import asyncio
 import logging
-import struct
 from typing import Any, Callable
 
 from bleak import BleakClient, BleakError
 from bleak.backends.device import BLEDevice
 from bleak_retry_connector import (
-    BLEAK_RETRY_EXCEPTIONS as BLEAK_EXCEPTIONS,
     BleakClientWithServiceCache,
     establish_connection,
 )
@@ -53,8 +52,11 @@ class GrundfosDevice:
         link with the stored key).
         """
         try:
-            _LOGGER.info("Attempting to connect to %s (name: %s)",
-                        self.ble_device.address, self.ble_device.name)
+            _LOGGER.info(
+                "Attempting to connect to %s (name: %s)",
+                self.ble_device.address,
+                self.ble_device.name,
+            )
             self.client = await establish_connection(
                 BleakClientWithServiceCache,
                 self.ble_device,
@@ -110,7 +112,7 @@ class GrundfosDevice:
                                 _LOGGER.debug(
                                     "Verified characteristic %s exists in service %s",
                                     char.uuid,
-                                    service.uuid
+                                    service.uuid,
                                 )
                                 break
                         if char_found:
@@ -121,24 +123,24 @@ class GrundfosDevice:
                             "Characteristic %s not found in current services! "
                             "Available characteristics: %s",
                             self._notify_char.uuid,
-                            [char.uuid for s in client.services for char in s.characteristics]
+                            [char.uuid for s in client.services for char in s.characteristics],
                         )
-                        raise BleakError(f"Characteristic {self._notify_char.uuid} not found in services")
+                        raise BleakError(
+                            f"Characteristic {self._notify_char.uuid} not found in services"
+                        )
 
                     _LOGGER.debug("Starting notifications on %s", self._notify_char.uuid)
                     _LOGGER.debug("Notification handler: %s", self._notification_handler)
 
                     # Use the characteristic object directly
-                    await client.start_notify(
-                        self._notify_char, self._notification_handler
-                    )
+                    await client.start_notify(self._notify_char, self._notification_handler)
                     _LOGGER.info("✅ Started notifications on %s", self._notify_char.uuid)
 
                 except BleakError as ex:
                     _LOGGER.error(
                         "Failed to start notifications on %s: %s",
                         self._notify_char.uuid if self._notify_char else "None",
-                        ex
+                        ex,
                     )
                     raise
             else:
@@ -153,14 +155,15 @@ class GrundfosDevice:
             _LOGGER.info("Connection to %s fully established and ready", self.ble_device.address)
             return True
         except (BleakError, asyncio.TimeoutError) as ex:
-            _LOGGER.error("Failed to connect to device %s: %s", self.ble_device.address, ex, exc_info=True)
+            _LOGGER.error(
+                "Failed to connect to device %s: %s", self.ble_device.address, ex, exc_info=True
+            )
             return False
 
     def _disconnected_callback(self, client: BleakClient) -> None:
         """Handle disconnection."""
         _LOGGER.warning("Device %s disconnected", self.ble_device.address)
         self.client = None
-
 
     async def _discover_characteristics(self) -> None:
         """Discover device characteristics."""
@@ -286,9 +289,7 @@ class GrundfosDevice:
                 except Exception:  # noqa: BLE001 - never let a callback kill BLE
                     _LOGGER.exception("Notification callback failed")
 
-    async def request(
-        self, command: bytes, timeout: float = 2.0
-    ) -> genibus.Frame | None:
+    async def request(self, command: bytes, timeout: float = 2.0) -> genibus.Frame | None:
         """Send a GENIBus request and return the matching reply frame."""
         return await self.send_command(command, wait_for_response=True, timeout=timeout)
 
@@ -349,7 +350,6 @@ class GrundfosDevice:
         _LOGGER.info("Read over GENIBus: %s", result)
         return result
 
-
     async def send_command(
         self, command: bytes, wait_for_response: bool = False, timeout: float = 2.0
     ) -> genibus.Frame | None:
@@ -394,9 +394,7 @@ class GrundfosDevice:
 
                 _LOGGER.debug("📤 Sending command to %s: %s", self._write_char.uuid, command.hex())
                 # Use the characteristic object directly
-                await client.write_gatt_char(
-                    self._write_char, command, response=False
-                )
+                await client.write_gatt_char(self._write_char, command, response=False)
                 _LOGGER.debug("✅ Command sent successfully")
 
                 # Wait for response if requested
@@ -404,13 +402,14 @@ class GrundfosDevice:
                     try:
                         _LOGGER.debug("⏳ Waiting up to %.1fs for response...", timeout)
                         response = await asyncio.wait_for(
-                            self._response_queue.get(),
-                            timeout=timeout
+                            self._response_queue.get(), timeout=timeout
                         )
                         _LOGGER.debug("✅ Got response: %s", response)
                         return response
                     except asyncio.TimeoutError:
-                        _LOGGER.warning("⏱️ Timeout waiting for response to command %s", command.hex())
+                        _LOGGER.warning(
+                            "⏱️ Timeout waiting for response to command %s", command.hex()
+                        )
                         return None
 
                 return None
@@ -420,7 +419,6 @@ class GrundfosDevice:
                 # Mark as disconnected
                 self.client = None
                 raise RuntimeError(f"BLE write failed: {ex}") from ex
-
 
     async def read_device_info(self) -> dict[str, Any]:
         """Read device information (model, serial, firmware)."""
@@ -435,7 +433,7 @@ class GrundfosDevice:
                 "00002a26-0000-1000-8000-00805f9b34fb": "firmware",
                 "00002a27-0000-1000-8000-00805f9b34fb": "hardware_version",
                 "00002a28-0000-1000-8000-00805f9b34fb": "software_version",
-                "00002a00-0000-1000-8000-00805f9b34fb": "device_name",  # Standard Device Name characteristic
+                "00002a00-0000-1000-8000-00805f9b34fb": "device_name",  # Standard Device Name
             }
 
             if self.pump_address is not None:
@@ -486,10 +484,12 @@ class GrundfosDevice:
                     # Continue with other characteristics even if one fails
                     continue
 
-            # Use hardware_version as serial_number if available (until we find actual serial characteristic)
+            # Fall back to hardware_version as serial_number if GENIBus gave none
             if "hardware_version" in self._data and "serial_number" not in self._data:
                 self._data["serial_number"] = self._data["hardware_version"]
-                _LOGGER.info("Using hardware_version as serial_number: '%s'", self._data["serial_number"])
+                _LOGGER.info(
+                    "Using hardware_version as serial_number: '%s'", self._data["serial_number"]
+                )
 
             _LOGGER.info("Device info read complete (GATT characteristics). Data: %s", self._data)
             return self._data
@@ -497,7 +497,6 @@ class GrundfosDevice:
         except Exception as ex:
             _LOGGER.error("Failed to read device info: %s", ex, exc_info=True)
             raise RuntimeError(f"Failed to read device info: {ex}") from ex
-
 
     async def read_pump_status(self) -> dict[str, Any]:
         """Read pump status and sensor data."""
@@ -508,9 +507,7 @@ class GrundfosDevice:
             # Sending commands causes the device to disconnect, so we need to
             # figure out the correct protocol/handshake first
             _LOGGER.info(
-                "Waiting for status updates via notifications. "
-                "Current data: %s",
-                self._data
+                "Waiting for status updates via notifications. Current data: %s", self._data
             )
 
             # If the device sends periodic notifications, they will be captured

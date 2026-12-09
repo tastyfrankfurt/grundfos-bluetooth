@@ -13,6 +13,7 @@ An APDU is ``[class] [op_len] [data ...]``. In ``op_len`` the top two bits are
 the operation (0 = GET, 2 = SET, 3 = INFO) and the low six bits the data length.
 In replies the top two bits are an acknowledge code instead (0 = OK).
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -86,9 +87,7 @@ class Frame:
         return self.start == START_REPLY
 
 
-def build_frame(
-    dest: int, apdus: list[Apdu], src: int = DEFAULT_SOURCE_ADDRESS
-) -> bytes:
+def build_frame(dest: int, apdus: list[Apdu], src: int = DEFAULT_SOURCE_ADDRESS) -> bytes:
     """Build a request frame, CRC included."""
     body = bytes([dest, src]) + b"".join(a.encode() for a in apdus)
     if len(body) > 0xFF:
@@ -99,16 +98,12 @@ def build_frame(
 
 def connect_request(src: int = DEFAULT_SOURCE_ADDRESS) -> bytes:
     """Broadcast "who are you?" request the app sends right after connecting."""
-    return build_frame(
-        BROADCAST_ADDRESS, [Apdu(CLASS_MEASURED, OP_GET, bytes(UNIT_INFO_IDS))], src
-    )
+    return build_frame(BROADCAST_ADDRESS, [Apdu(CLASS_MEASURED, OP_GET, bytes(UNIT_INFO_IDS))], src)
 
 
 def keep_alive(dest: int, src: int = DEFAULT_SOURCE_ADDRESS) -> bytes:
     """INFO request the app repeats every few seconds while connected."""
-    return build_frame(
-        dest, [Apdu(CLASS_MEASURED, OP_INFO, bytes(reversed(UNIT_INFO_IDS)))], src
-    )
+    return build_frame(dest, [Apdu(CLASS_MEASURED, OP_INFO, bytes(reversed(UNIT_INFO_IDS)))], src)
 
 
 def read_ascii(dest: int, ascii_id: int, src: int = DEFAULT_SOURCE_ADDRESS) -> bytes:
@@ -170,11 +165,7 @@ class FrameAssembler:
             if self._buf[0] not in (START_REQUEST, START_REPLY):
                 # Lost sync: drop bytes until the next plausible start byte.
                 nxt = next(
-                    (
-                        i
-                        for i, b in enumerate(self._buf)
-                        if b in (START_REQUEST, START_REPLY)
-                    ),
+                    (i for i, b in enumerate(self._buf) if b in (START_REQUEST, START_REPLY)),
                     len(self._buf),
                 )
                 del self._buf[:nxt]

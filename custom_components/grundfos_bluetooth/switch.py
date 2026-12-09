@@ -1,4 +1,5 @@
 """Switch platform for Grundfos Bluetooth."""
+
 from __future__ import annotations
 
 import logging

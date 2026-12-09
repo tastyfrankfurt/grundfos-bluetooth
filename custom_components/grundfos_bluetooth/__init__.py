@@ -1,15 +1,13 @@
 """The Grundfos Bluetooth integration."""
+
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import CONF_ADDRESS, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
-
-from homeassistant.const import CONF_ADDRESS
 
 from .const import DOMAIN, PENDING_DEVICES
 from .coordinator import GrundfosDataUpdateCoordinator

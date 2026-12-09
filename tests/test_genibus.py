@@ -1,4 +1,5 @@
 """Tests for GENIBus framing, using frames from real btsnoop captures."""
+
 import importlib.util
 import pathlib
 import sys

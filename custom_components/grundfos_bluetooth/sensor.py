@@ -1,16 +1,13 @@
 """Sensor platform for Grundfos Bluetooth."""
+
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from homeassistant.components.sensor import (
-    SensorDeviceClass,
     SensorEntity,
-    SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, UnitOfPressure, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -71,10 +68,7 @@ class GrundfosBaseSensor(CoordinatorEntity[GrundfosDataUpdateCoordinator], Senso
         # Entity is available if coordinator has successfully updated and has data
         # Note: We don't require device.is_connected because coordinator disconnects
         # after each successful update to prevent timeout issues
-        return (
-            self.coordinator.last_update_success
-            and self.coordinator.data is not None
-        )
+        return self.coordinator.last_update_success and self.coordinator.data is not None
 
 
 class GrundfosStatusSensor(GrundfosBaseSensor):

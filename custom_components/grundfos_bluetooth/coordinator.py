@@ -1,4 +1,5 @@
 """DataUpdateCoordinator for Grundfos Bluetooth."""
+
 from __future__ import annotations
 
 import asyncio
@@ -7,7 +8,6 @@ from datetime import timedelta
 from typing import Any
 
 from bleak.backends.device import BLEDevice
-
 from homeassistant.components import bluetooth, persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
