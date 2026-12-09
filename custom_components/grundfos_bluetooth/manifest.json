@@ -1,6 +1,16 @@
 {
   "domain": "grundfos_bluetooth",
   "name": "Grundfos Bluetooth",
+  "bluetooth": [
+    {
+      "service_uuid": "0000fe5d-0000-1000-8000-00805f9b34fb",
+      "connectable": true
+    },
+    {
+      "local_name": "SCALA*",
+      "connectable": true
+    }
+  ],
   "codeowners": [
     "@tastyfrankfurt"
   ],
@@ -12,5 +22,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/tastyfrankfurt/grundfos-bluetooth/issues",
   "requirements": [],
-  "version": "0.2.0"
+  "version": "0.2.1"
 }

@@ -63,3 +63,23 @@ async def test_pump_not_visible(hass: HomeAssistant) -> None:
     with patch(f"{FLOW}.bluetooth.async_ble_device_from_address", return_value=None):
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["errors"] == {"base": "not_found"}
+
+
+async def test_list_shows_only_pumps_with_labels(hass: HomeAssistant) -> None:
+    hass.config.components.add("bluetooth")
+    pump = MagicMock(
+        address=ADDRESS,
+        rssi=-60,
+        service_uuids=["0000fe5d-0000-1000-8000-00805f9b34fb"],
+    )
+    pump.name = ADDRESS  # pumps may advertise no real name
+    other = MagicMock(address="11:22:33:44:55:66", rssi=-40, service_uuids=[])
+    other.name = "Phone"
+    with patch(f"{FLOW}.bluetooth.async_discovered_service_info", return_value=[other, pump]):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+    options = result["data_schema"].schema
+    address_field = next(k for k in options if k == "address")
+    choices = options[address_field].container
+    assert choices == {ADDRESS: f"Unnamed ({ADDRESS}, -60 dBm)"}
