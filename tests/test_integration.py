@@ -32,7 +32,17 @@ def test_hacs_json_is_valid() -> None:
 
 @pytest.mark.parametrize(
     "module",
-    ["", ".const", ".config_flow", ".coordinator", ".grundfos_device", ".sensor", ".switch"],
+    [
+        "",
+        ".const",
+        ".config_flow",
+        ".coordinator",
+        ".grundfos_device",
+        ".sensor",
+        ".switch",
+        ".binary_sensor",
+        ".genibus",
+    ],
 )
 def test_modules_import(module: str) -> None:
     importlib.import_module(f"custom_components.{DOMAIN}{module}")

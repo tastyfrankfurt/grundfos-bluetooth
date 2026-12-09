@@ -8,6 +8,7 @@ from typing import Any
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -40,9 +41,8 @@ class GrundfosPumpSwitch(CoordinatorEntity[GrundfosDataUpdateCoordinator], Switc
     ) -> None:
         """Initialize the switch."""
         super().__init__(coordinator)
-        self._attr_name = "Pump Control"
+        self._attr_name = "Pump enabled"
         self._attr_unique_id = f"{entry.entry_id}_pump_control"
-        self._is_on = False
 
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
@@ -63,36 +63,25 @@ class GrundfosPumpSwitch(CoordinatorEntity[GrundfosDataUpdateCoordinator], Switc
         )
 
     @property
-    def is_on(self) -> bool:
-        """Return true if switch is on."""
-        return self._is_on
+    def is_on(self) -> bool | None:
+        """Return true if the pump is enabled (it starts when pressure drops)."""
+        if not self.coordinator.data:
+            return None
+        return self.coordinator.data.get("enabled")
+
+    async def _set(self, enabled: bool) -> None:
+        device = self.coordinator.device
+        if not device or not device.is_connected:
+            raise HomeAssistantError("Pump is not connected")
+        _LOGGER.info("Setting pump %s", "enabled" if enabled else "disabled")
+        if not await device.set_enabled(enabled):
+            raise HomeAssistantError("Pump did not acknowledge the command")
+        await self.coordinator.async_request_refresh()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Turn the switch on."""
-        # Send turn on command to pump
-        # This will need to be reverse-engineered from btsnoop
-        # For now, placeholder
-        _LOGGER.info("Turning pump ON")
-
-        if self.coordinator.device and self.coordinator.device.is_connected:
-            # Example command - adjust based on actual protocol
-            # command = bytes.fromhex("...")
-            # await self.coordinator.device.send_command(command)
-            pass
-
-        self._is_on = True
-        self.async_write_ha_state()
+        """Enable the pump (GENIBus START)."""
+        await self._set(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Turn the switch off."""
-        # Send turn off command to pump
-        _LOGGER.info("Turning pump OFF")
-
-        if self.coordinator.device and self.coordinator.device.is_connected:
-            # Example command - adjust based on actual protocol
-            # command = bytes.fromhex("...")
-            # await self.coordinator.device.send_command(command)
-            pass
-
-        self._is_on = False
-        self.async_write_ha_state()
+        """Disable the pump (GENIBus STOP)."""
+        await self._set(False)

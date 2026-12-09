@@ -179,3 +179,59 @@ class FrameAssembler:
 
     def reset(self) -> None:
         self._buf.clear()
+
+
+# --- Control (class 3 commands) -------------------------------------------
+# Confirmed on a SCALA1 by another owner: START/STOP are ACKed with
+# "03 00" and enable/disable the pump. REMOTE (7) is rejected as unknown.
+CMD_STOP = 5
+CMD_START = 6
+
+
+def command(dest: int, cmd_id: int, src: int = DEFAULT_SOURCE_ADDRESS) -> bytes:
+    """Class 3 command frame, e.g. ``command(0xE7, CMD_START)``."""
+    return build_frame(dest, [Apdu(CLASS_COMMAND, OP_SET, bytes([cmd_id]))], src)
+
+
+def is_ack(frame: Frame, klass: int) -> bool:
+    """True if the reply holds an OK acknowledge for ``klass``."""
+    return any(a.klass == klass and a.op == 0 for a in frame.apdus)
+
+
+# --- Status (class 10 data object 0x5B, sub id 0x00A4) ---------------------
+# Seen in captures: reply 24 16 f8 e7 0a 12 00 01 a4 03 00 00 0b S1 S2 ...
+STATUS_OBJECT = bytes.fromhex("5b00a4")
+STATUS_S1_DISABLED = 0x04
+STATUS_S1_DEMAND = 0x40
+STATUS_S2_MOTOR_MASK = 0x03  # 0x03 running, 0x02 running down, 0x00 stopped
+
+
+def status_request(dest: int, src: int = DEFAULT_SOURCE_ADDRESS) -> bytes:
+    return build_frame(dest, [Apdu(CLASS_DATA_OBJECT, OP_GET, STATUS_OBJECT)], src)
+
+
+@dataclass
+class PumpStatus:
+    enabled: bool
+    demand: bool
+    running: bool
+    running_down: bool
+    raw: str
+
+
+def parse_status(frame: Frame) -> PumpStatus | None:
+    """Decode the status reply, or None if it is not one."""
+    for apdu in frame.apdus:
+        data = apdu.data
+        if apdu.klass != CLASS_DATA_OBJECT or len(data) < 9 or data[1:3] != b"\x01\xa4":
+            continue
+        s1, s2 = data[7], data[8]
+        motor = s2 & STATUS_S2_MOTOR_MASK
+        return PumpStatus(
+            enabled=not s1 & STATUS_S1_DISABLED,
+            demand=bool(s1 & STATUS_S1_DEMAND),
+            running=motor == 0x03,
+            running_down=motor == 0x02,
+            raw=f"{s1:02x} {s2:02x}",
+        )
+    return None

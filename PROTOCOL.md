@@ -2,7 +2,25 @@
 
 This document describes the Bluetooth Low Energy protocol used by Grundfos SCALA water pumps, as reverse-engineered from btsnoop HCI captures.
 
+## Pairing, encryption and the GENIBus handshake
+
+- The pump drops unencrypted connections about 1-2 s after the first write. A **Bluetooth bond** is
+  required. The pump only accepts a new bond while the blue **Connect** button LED is flashing. Once
+  bonded, reconnects encrypt automatically and need no button press.
+- Bonding works from a local BlueZ adapter (`BleakClient.pair()`). Through an ESPHome Bluetooth
+  proxy `pair()` is refused (error 82). An ESP32 must request encryption itself on connect instead.
+- After connecting, the app sends a GENIBus broadcast connect request
+  `27 07 FF F8 02 03 94 95 96 4F 91`. The pump answers from its own address (0xE7), and all later
+  requests go to that address.
+- The protocol is standard **GENIBus**: CRC-16/CCITT (poly 0x1021, init 0xFFFF, result inverted,
+  big-endian) over every byte after the start delimiter.
+
 ## BLE Service UUIDs
+
+On at least one SCALA1 the GENIBus channel is service `0xFE5D`, characteristic
+`859cffd1-036e-432a-aa28-1a0085b87ba9` (handle 0x0016). The UUIDs below came from an earlier
+reading of the captures and may be wrong.
+
 
 - **Service 1**: `9d41001835d6f4adad60e7bd8dc491c0`
 - **Service 2**: `9d41001935d6f4adad60e7bd8dc491c0`
@@ -96,8 +114,8 @@ Responses come as notifications:
 | Command | Description | Example |
 |---------|-------------|---------|
 | `2705e7f80701015238` | Read model info | Returns "SCALA1..." |
-| `2705e7f80701085238` | Read serial number | Returns "99530420" |
-| `2705e7f80701095238` | Read device ID | Returns "00000815" |
+| `2705e7f8070108c311` | Read serial number | Returns "99530420" |
+| `2705e7f8070109d330` | Read device ID | Returns "00000815" |
 | `2705e7f807010ae353` | Read model number | Returns "2405" |
 | `2705e7f80701114009` | Read location | Returns "grendal" |
 | `2705e7f80701325408` | Read firmware 1 | Returns "99545258V01..." |
@@ -112,6 +130,21 @@ Responses come as notifications:
 | `2707e7f80a035d03e87c18` | Read detailed status | Large data packet |
 
 ### Control Commands
+
+Confirmed on a SCALA1 by another owner:
+
+| Command | Description | Reply |
+|---------|-------------|-------|
+| `2705e7f8038106e587` | START (class 3, id 6): pump enabled, runs when pressure is low | `03 00` ACK |
+| `2705e7f8038105d5e4` | STOP (class 3, id 5): pump disabled | `03 00` ACK |
+| `...03 82 07 06` | REMOTE (id 7) + START | `03 81 07`: id 7 unknown, rejected |
+
+Status reply to `2707e7f80a035b00a412a3`: `24 16 f8 e7 0a 12 00 01 a4 03 00 00 0b S1 S2 ...`
+- S1 `0x04` = disabled, S1 `0x40` = demand (pressure low / water drawn, stays set while disabled)
+- S2 `& 0x03`: `3` motor running, `2` running down, `0` stopped
+- Examples: `81 08` idle and enabled, `c1 0b` running, `c5 08` disabled with demand
+
+Older unknowns from the captures:
 
 | Command | Description | Notes |
 |---------|-------------|-------|

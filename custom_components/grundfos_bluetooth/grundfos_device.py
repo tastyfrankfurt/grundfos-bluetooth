@@ -17,6 +17,8 @@ from . import genibus
 
 _LOGGER = logging.getLogger(__name__)
 
+GENI_CHAR_UUID = "859cffd1-036e-432a-aa28-1a0085b87ba9"
+
 
 class GrundfosDevice:
     """Represents a Grundfos Bluetooth device."""
@@ -216,7 +218,10 @@ class GrundfosDevice:
         def _is_vendor(char) -> bool:
             return not char.uuid.lower().endswith("-0000-1000-8000-00805f9b34fb")
 
-        combined_candidates.sort(key=lambda c: not _is_vendor(c))
+        # Known GENIBus characteristic (service 0xFE5D, handle 0x0016) first.
+        combined_candidates.sort(
+            key=lambda c: (c.uuid.lower() != GENI_CHAR_UUID, not _is_vendor(c))
+        )
 
         # Prioritize combined characteristic, then separate characteristics
         if combined_candidates:
@@ -499,25 +504,33 @@ class GrundfosDevice:
             raise RuntimeError(f"Failed to read device info: {ex}") from ex
 
     async def read_pump_status(self) -> dict[str, Any]:
-        """Read pump status and sensor data."""
-        _LOGGER.info("📊 Reading pump status from %s", self.ble_device.address)
-
-        try:
-            # For now, we rely on notifications from the device for status updates
-            # Sending commands causes the device to disconnect, so we need to
-            # figure out the correct protocol/handshake first
-            _LOGGER.info(
-                "Waiting for status updates via notifications. Current data: %s", self._data
-            )
-
-            # If the device sends periodic notifications, they will be captured
-            # by the notification handler and stored in self._data
-            # For now, just return what we have
+        """Read enabled / demand / motor running status over GENIBus."""
+        if self.pump_address is None:
             return self._data
+        reply = await self.request(genibus.status_request(self.pump_address))
+        status = genibus.parse_status(reply) if reply else None
+        if status is None:
+            _LOGGER.debug("No usable status reply: %s", reply)
+            return self._data
+        self._data.update(
+            enabled=status.enabled,
+            demand=status.demand,
+            running=status.running,
+            running_down=status.running_down,
+            status_raw=status.raw,
+        )
+        return self._data
 
-        except Exception as ex:
-            _LOGGER.error("Failed to read pump status: %s", ex, exc_info=True)
-            raise RuntimeError(f"Failed to read pump status: {ex}") from ex
+    async def set_enabled(self, enabled: bool) -> bool:
+        """Enable (START) or disable (STOP) the pump. Returns True if ACKed."""
+        if self.pump_address is None:
+            raise RuntimeError("Handshake has not been done")
+        cmd = genibus.CMD_START if enabled else genibus.CMD_STOP
+        reply = await self.request(genibus.command(self.pump_address, cmd))
+        ok = reply is not None and genibus.is_ack(reply, genibus.CLASS_COMMAND)
+        if not ok:
+            _LOGGER.warning("Pump did not ACK %s: %s", "START" if enabled else "STOP", reply)
+        return ok
 
     def register_notification_callback(self, callback: Callable[[bytes], None]) -> None:
         """Register a callback for notifications."""

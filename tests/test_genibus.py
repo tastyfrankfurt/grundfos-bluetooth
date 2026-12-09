@@ -47,3 +47,46 @@ def test_bad_crc_rejected():
 
     with pytest.raises(ValueError):
         genibus.parse_frame(bytes.fromhex("2407f8e7020339010041ce"))
+
+
+def test_start_stop_frames_match_confirmed():
+    # Frames confirmed working on a SCALA1 by another owner
+    assert genibus.command(0xE7, genibus.CMD_START).hex() == "2705e7f8038106e587"
+    assert genibus.command(0xE7, genibus.CMD_STOP).hex() == "2705e7f8038105d5e4"
+
+
+def test_status_request_matches_app():
+    assert genibus.status_request(0xE7).hex() == "2707e7f80a035b00a412a3"
+
+
+def _status(s1_s2: str):
+    asm = genibus.FrameAssembler()
+    head = "2416f8e70a120001a40300000b" + s1_s2 + "0000000000"
+    # pad to the declared length (0x16 + 4 bytes) like the real reply
+    raw = bytes.fromhex(head) + bytes(4)
+    raw += genibus.crc16(raw[1:]).to_bytes(2, "big")
+    (frame,) = asm.feed(raw)
+    return genibus.parse_status(genibus.parse_frame(frame))
+
+
+def test_status_from_capture():
+    # Real reply from the capture: idle, enabled
+    asm = genibus.FrameAssembler()
+    asm.feed(bytes.fromhex("2416f8e70a120001a40300000b81080000000000"))
+    (frame,) = asm.feed(bytes.fromhex("00000000fa90"))
+    st = genibus.parse_status(genibus.parse_frame(frame))
+    assert st.enabled and not st.demand and not st.running
+
+
+def test_status_bits():
+    st = _status("c10b")
+    assert st.enabled and st.demand and st.running
+    st = _status("c508")
+    assert not st.enabled and st.demand and not st.running
+    st = _status("810a")
+    assert st.running_down and not st.running
+
+
+def test_command_ack():
+    frame = genibus.parse_frame(genibus.build_frame(0xF8, [genibus.Apdu(3, 0)]))
+    assert genibus.is_ack(frame, genibus.CLASS_COMMAND)
