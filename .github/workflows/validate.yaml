@@ -1,0 +1,98 @@
+name: Validate and release
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+
+jobs:
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hacs/action@main
+        with:
+          category: integration
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: home-assistant/actions/hassfest@master
+
+  # Ruff is advisory for now: the existing code has lint and format findings.
+  # Once a ruff format / ruff check --fix pass has landed, delete
+  # continue-on-error so lint failures block the release.
+  lint:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install ruff
+      - run: ruff check custom_components tests
+      - run: ruff format --check custom_components tests
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install test requirements
+        run: |
+          pip install -r requirements_test.txt
+          # Home Assistant does not install the bluetooth component's own
+          # requirements by default, and this integration depends on it.
+          components=$(python -c "import homeassistant, os; print(os.path.dirname(homeassistant.__file__))")/components
+          pip install $(jq -r '.requirements[]' "$components/bluetooth/manifest.json" "$components/usb/manifest.json")
+      - run: pytest -q
+
+  # Publishes a release when the version in manifest.json changes on master and
+  # the checks above have passed. Bump "version" to release; nothing happens
+  # if a release for that version already exists.
+  release:
+    needs: [tests, hassfest]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read version
+        id: version
+        run: |
+          version=$(jq -r .version custom_components/grundfos_bluetooth/manifest.json)
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+      - name: Check for an existing release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG already exists, skipping."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build zip
+        if: steps.existing.outputs.exists == 'false'
+        run: cd custom_components/grundfos_bluetooth && zip -r "$GITHUB_WORKSPACE/grundfos_bluetooth.zip" . -x '__pycache__/*'
+      - name: Publish release
+        if: steps.existing.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          notes=".github/release-notes/${TAG}.md"
+          if [ -f "$notes" ]; then
+            gh release create "$TAG" grundfos_bluetooth.zip --target "$GITHUB_SHA" --title "$TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" grundfos_bluetooth.zip --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          fi
