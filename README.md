@@ -30,6 +30,12 @@ This custom component allows you to integrate Grundfos water pumps (only tested 
 1. Copy the `custom_components/grundfos_bluetooth` folder to your Home Assistant `custom_components` directory
 2. Restart Home Assistant
 
+### Pump too far from Home Assistant?
+
+If your Home Assistant machine can't reach the pump over Bluetooth, put a
+Raspberry Pi Zero W near the pump and use the [MQTT bridge](bridge/README.md)
+instead of this integration.
+
 ## Configuration
 
 1. Go to Settings → Devices & Services
