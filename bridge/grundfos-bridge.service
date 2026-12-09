@@ -1,0 +1,14 @@
+[Unit]
+Description=Grundfos pump Bluetooth to MQTT bridge
+After=bluetooth.service network-online.target
+Wants=bluetooth.service network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/grundfos-bridge.env
+ExecStart=/usr/bin/python3 /opt/grundfos-bluetooth/bridge/grundfos_bridge.py run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
