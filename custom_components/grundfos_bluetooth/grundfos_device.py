@@ -14,6 +14,8 @@ from bleak_retry_connector import (
     establish_connection,
 )
 
+from . import genibus
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -29,6 +31,8 @@ class GrundfosDevice:
         self._lock = asyncio.Lock()
         self._response_queue: asyncio.Queue = asyncio.Queue()
         self._notification_count = 0
+        self._assembler = genibus.FrameAssembler()
+        self.pump_address: int | None = None
 
         # Grundfos custom service UUIDs (reversed from btsnoop)
         self.service_uuid_1 = "9d41001835d6f4adad60e7bd8dc491c0"
@@ -40,8 +44,14 @@ class GrundfosDevice:
         self._notify_char = None  # Actual characteristic object for notifications
         self._write_char = None  # Actual characteristic object for writing
 
-    async def connect(self) -> bool:
-        """Connect to the device."""
+    async def connect(self, pair: bool = False) -> bool:
+        """Connect to the device.
+
+        With ``pair=True`` a Bluetooth bond is created first. The SCALA1 only
+        accepts a new bond while its Connect button LED is flashing; once
+        bonded, later connections need no button press (BlueZ re-encrypts the
+        link with the stored key).
+        """
         try:
             _LOGGER.info("Attempting to connect to %s (name: %s)",
                         self.ble_device.address, self.ble_device.name)
@@ -60,6 +70,21 @@ class GrundfosDevice:
             # Services are automatically loaded by BleakClientWithServiceCache
             # and accessible via self.client.services property
             _LOGGER.debug("GATT services are available via client.services property")
+
+            if pair:
+                _LOGGER.info("Pairing (bonding) with %s", self.ble_device.address)
+                try:
+                    await self.client.pair()
+                except (BleakError, NotImplementedError) as ex:
+                    _LOGGER.error(
+                        "Pairing with %s failed: %s. Press Connect on the pump so the "
+                        "blue LED flashes, then try again",
+                        self.ble_device.address,
+                        ex,
+                    )
+                    await self.disconnect()
+                    return False
+                _LOGGER.info("Paired with %s", self.ble_device.address)
 
             # Small delay to let services stabilize
             await asyncio.sleep(0.1)
@@ -118,6 +143,12 @@ class GrundfosDevice:
                     raise
             else:
                 _LOGGER.warning("No notify characteristic found - notifications disabled")
+                return False
+
+            # GENIBus connect request: this is the "pairing" the app does.
+            if not await self.handshake():
+                await self.disconnect()
+                return False
 
             _LOGGER.info("Connection to %s fully established and ready", self.ble_device.address)
             return True
@@ -177,6 +208,13 @@ class GrundfosDevice:
                     write_candidates.append(char)
                     _LOGGER.debug("    → Can write commands")
 
+        # Prefer vendor (non Bluetooth SIG) characteristics: the GENIBus channel
+        # is a custom write+notify characteristic (handle 0x0016 in captures).
+        def _is_vendor(char) -> bool:
+            return not char.uuid.lower().endswith("-0000-1000-8000-00805f9b34fb")
+
+        combined_candidates.sort(key=lambda c: not _is_vendor(c))
+
         # Prioritize combined characteristic, then separate characteristics
         if combined_candidates:
             # Use the same characteristic for both notify and write
@@ -217,112 +255,104 @@ class GrundfosDevice:
     def _notification_handler(self, sender, data: bytearray) -> None:
         """Handle notifications from the device.
 
-        Args:
-            sender: The characteristic that sent the notification (BleakGATTCharacteristic or int handle)
-            data: The notification data as bytearray
+        Notifications are joined into whole GENIBus frames, CRC-checked and
+        put on the response queue as ``genibus.Frame`` objects.
         """
         self._notification_count += 1
-        _LOGGER.info(
-            "📨 NOTIFICATION #%d from %s (%d bytes): %s",
+        _LOGGER.debug(
+            "Notification #%d from %s (%d bytes): %s",
             self._notification_count,
             sender,
             len(data),
-            data.hex() if isinstance(data, (bytes, bytearray)) else str(data)
+            bytes(data).hex(),
         )
 
-        # Add to response queue for command responses
-        try:
-            self._response_queue.put_nowait(data)
-        except asyncio.QueueFull:
-            _LOGGER.warning("Response queue is full, dropping notification")
-
-        # Parse notification data (based on btsnoop analysis)
-        # Format appears to be: [header][command][payload][checksum]
-        if len(data) < 4:
-            _LOGGER.warning("Notification too short (%d bytes), skipping parse", len(data))
-            return
-
-        try:
-            # Example parsing - adjust based on actual protocol
-            header = data[0]
-            length = data[1]
-            command_type = data[2:4]
-
-            _LOGGER.debug(
-                "Notification details: header=0x%02x, length=%d, command_type=%s",
-                header,
-                length,
-                command_type.hex()
-            )
-
-            if header == 0x24:  # Response header from btsnoop
-                self._parse_response(data)
-            else:
-                _LOGGER.debug("Unknown header 0x%02x, attempting parse anyway", header)
-                self._parse_response(data)
-
-            # Notify callbacks
-            for callback in self._notification_callbacks:
-                callback(data)
-
-        except Exception as ex:
-            _LOGGER.error("Error parsing notification: %s", ex, exc_info=True)
-
-    def _parse_response(self, data: bytes) -> None:
-        """Parse device response data."""
-        # Based on btsnoop analysis, responses contain various device info
-        # Format: 24 [len] f8 e7 [cmd_id] [cmd_subid] [payload] [checksum]
-
-        _LOGGER.debug("Parsing response of %d bytes: %s", len(data), data.hex())
-
-        if len(data) < 6:
-            _LOGGER.debug("Response too short for parsing (%d bytes)", len(data))
-            return
-
-        try:
-            header = data[0]
-            length = data[1]
-            cmd_id = data[4] if len(data) > 4 else None
-            cmd_subid = data[5] if len(data) > 5 else None
-            payload = data[6:-2] if len(data) > 8 else data[6:]  # Exclude checksum at end
-
-            _LOGGER.debug(
-                "Response structure: header=0x%02x, length=%d, cmd=0x%02x/0x%02x, payload=%d bytes: %s",
-                header,
-                length,
-                cmd_id or 0,
-                cmd_subid or 0,
-                len(payload),
-                payload.hex() if payload else "(empty)"
-            )
-
-            # Try to decode ASCII strings (device info, model, serial, etc.)
+        for raw in self._assembler.feed(bytes(data)):
             try:
-                decoded = payload.decode("ascii", errors="ignore").rstrip('\x00')
-                if decoded and any(c.isprintable() for c in decoded):
-                    _LOGGER.info("✅ Decoded ASCII response: '%s'", decoded)
+                frame = genibus.parse_frame(raw)
+            except ValueError as ex:
+                _LOGGER.warning("Dropping bad GENIBus frame %s: %s", raw.hex(), ex)
+                continue
 
-                    # Parse based on command ID (from btsnoop analysis)
-                    # Custom device info commands have been removed
-                    # All device info is now read from standard GATT characteristics
-                else:
-                    _LOGGER.debug("Payload is not printable ASCII")
+            _LOGGER.debug("GENIBus frame from 0x%02x: %s", frame.src, frame.apdus)
+            try:
+                self._response_queue.put_nowait(frame)
+            except asyncio.QueueFull:
+                _LOGGER.warning("Response queue is full, dropping frame")
 
-            except UnicodeDecodeError:
-                _LOGGER.debug("Payload is not ASCII text")
+            for callback in self._notification_callbacks:
+                try:
+                    callback(raw)
+                except Exception:  # noqa: BLE001 - never let a callback kill BLE
+                    _LOGGER.exception("Notification callback failed")
 
-            # Parse numeric data
-            # Based on btsnoop, there are many sensor readings in the responses
-            if len(payload) >= 4:
-                # Example: parse 32-bit integers
-                _LOGGER.debug("Payload has %d bytes for numeric parsing", len(payload))
-                # Add specific parsing based on pump data format
+    async def request(
+        self, command: bytes, timeout: float = 2.0
+    ) -> genibus.Frame | None:
+        """Send a GENIBus request and return the matching reply frame."""
+        return await self.send_command(command, wait_for_response=True, timeout=timeout)
 
-        except Exception as ex:
-            _LOGGER.error("Error parsing response: %s", ex, exc_info=True)
+    async def handshake(self) -> bool:
+        """Send the GENIBus connect request and learn the pump's address.
+
+        This is the step the Grundfos GO app performs right after enabling
+        notifications. Without it the pump ignores (or drops) other commands.
+        """
+        self._assembler.reset()
+        reply = await self.request(genibus.connect_request(), timeout=3.0)
+        if reply is None or not reply.is_reply:
+            _LOGGER.error(
+                "Pump %s did not answer the GENIBus connect request. If it was "
+                "never paired with this Home Assistant, re-add the integration "
+                "and press Connect on the pump when asked",
+                self.ble_device.address,
+            )
+            return False
+
+        self.pump_address = reply.src
+        unit = reply.apdus[0].data if reply.apdus else b""
+        self._data["unit_info"] = unit.hex()
+        _LOGGER.info(
+            "GENIBus handshake OK with %s: pump address 0x%02x, unit info %s",
+            self.ble_device.address,
+            self.pump_address,
+            unit.hex(),
+        )
+        return True
+
+    async def keep_alive(self) -> bool:
+        """Send the app's periodic INFO request; return True if the pump answered."""
+        if self.pump_address is None:
+            return False
+        reply = await self.request(genibus.keep_alive(self.pump_address))
+        return reply is not None
+
+    async def read_genibus_strings(self) -> dict[str, str]:
+        """Read model, serial and firmware strings over GENIBus (class 7)."""
+        if self.pump_address is None:
+            raise RuntimeError("Handshake has not been done")
+        result: dict[str, str] = {}
+        for ascii_id, key in genibus.ASCII_IDS.items():
+            reply = await self.request(genibus.read_ascii(self.pump_address, ascii_id))
+            if reply is None or not reply.apdus:
+                _LOGGER.debug("No reply for ASCII id 0x%02x (%s)", ascii_id, key)
+                continue
+            apdu = reply.apdus[0]
+            if apdu.klass != genibus.CLASS_ASCII or apdu.op != 0:
+                _LOGGER.debug("Unexpected reply for %s: %s", key, apdu)
+                continue
+            value = genibus.decode_ascii(apdu.data)
+            if value:
+                result[key] = value
+            await asyncio.sleep(0.05)
+        self._data.update(result)
+        _LOGGER.info("Read over GENIBus: %s", result)
+        return result
 
 
-    async def send_command(self, command: bytes, wait_for_response: bool = False, timeout: float = 2.0) -> bytes | None:
+    async def send_command(
+        self, command: bytes, wait_for_response: bool = False, timeout: float = 2.0
+    ) -> genibus.Frame | None:
         """Send a command to the device.
 
         Args:
@@ -377,7 +407,7 @@ class GrundfosDevice:
                             self._response_queue.get(),
                             timeout=timeout
                         )
-                        _LOGGER.debug("✅ Got response: %s", response.hex())
+                        _LOGGER.debug("✅ Got response: %s", response)
                         return response
                     except asyncio.TimeoutError:
                         _LOGGER.warning("⏱️ Timeout waiting for response to command %s", command.hex())
@@ -407,6 +437,12 @@ class GrundfosDevice:
                 "00002a28-0000-1000-8000-00805f9b34fb": "software_version",
                 "00002a00-0000-1000-8000-00805f9b34fb": "device_name",  # Standard Device Name characteristic
             }
+
+            if self.pump_address is not None:
+                try:
+                    await self.read_genibus_strings()
+                except Exception as ex:  # noqa: BLE001
+                    _LOGGER.warning("GENIBus string read failed: %s", ex)
 
             _LOGGER.info("Reading standard Device Information Service characteristics")
 

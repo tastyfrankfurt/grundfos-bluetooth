@@ -1,0 +1,49 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add Grundfos Bluetooth Device",
+        "description": "Select your Grundfos pump from the discovered devices or enter the Bluetooth address manually.",
+        "data": {
+          "address": "Bluetooth Address",
+          "name": "Device Name"
+        }
+      },
+      "confirm": {
+        "title": "Confirm Grundfos Device",
+        "description": "Confirm adding this Grundfos pump to Home Assistant.",
+        "data": {
+          "name": "Device Name"
+        }
+      },
+      "pair": {
+        "title": "Pair with the pump",
+        "description": "One-time pairing. Close the Grundfos GO app, then press the **Connect** button on the pump's control panel. While the blue LED above it is flashing, press Submit. After this, Home Assistant reconnects on its own.\n\nPump: {address}"
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the device",
+      "unknown": "Unexpected error occurred",
+      "pair_failed": "Pairing failed. Press Connect on the pump so the blue LED flashes, then press Submit again.",
+      "not_found": "Home Assistant cannot see the pump over Bluetooth. Check it is powered and in range of the Raspberry Pi."
+    },
+    "abort": {
+      "already_configured": "Device is already configured",
+      "no_address": "No device address found"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Grundfos Bluetooth Options",
+        "description": "Configure options for your Grundfos pump.",
+        "data": {
+          "scan_interval": "Update interval (seconds)"
+        },
+        "data_description": {
+          "scan_interval": "How often to poll the pump for updated data (10-300 seconds)"
+        }
+      }
+    }
+  }
+}

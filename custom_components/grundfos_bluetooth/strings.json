@@ -15,11 +15,17 @@
         "data": {
           "name": "Device Name"
         }
+      },
+      "pair": {
+        "title": "Pair with the pump",
+        "description": "One-time pairing. Close the Grundfos GO app, then press the **Connect** button on the pump's control panel. While the blue LED above it is flashing, press Submit. After this, Home Assistant reconnects on its own.\n\nPump: {address}"
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to the device",
-      "unknown": "Unexpected error occurred"
+      "unknown": "Unexpected error occurred",
+      "pair_failed": "Pairing failed. Press Connect on the pump so the blue LED flashes, then press Submit again.",
+      "not_found": "Home Assistant cannot see the pump over Bluetooth. Check it is powered and in range of the Raspberry Pi."
     },
     "abort": {
       "already_configured": "Device is already configured",
