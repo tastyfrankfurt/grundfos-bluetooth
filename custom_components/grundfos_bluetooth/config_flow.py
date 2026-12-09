@@ -23,6 +23,9 @@ from .grundfos_device import GrundfosDevice
 
 _LOGGER = logging.getLogger(__name__)
 
+GRUNDFOS_SERVICE_UUID = "0000fe5d-0000-1000-8000-00805f9b34fb"
+DISCOVERY_WAIT = 30  # seconds to wait for the pump to advertise during pairing
+
 
 class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Grundfos Bluetooth."""
@@ -76,7 +79,7 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_ADDRESS): vol.In(
-                        {addr: f"{info['name']} ({addr})" for addr, info in discovered.items()}
+                        {addr: _label(addr, info) for addr, info in discovered.items()}
                     ),
                     vol.Optional(CONF_NAME, default=DEFAULT_NAME): str,
                 }
@@ -84,20 +87,12 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def async_step_bluetooth(self, discovery_info: dict[str, Any]) -> FlowResult:
-        """Handle bluetooth discovery."""
-        address = discovery_info.get("address")
-        name = discovery_info.get("name", DEFAULT_NAME)
-
-        if not address:
-            return self.async_abort(reason="no_address")
-
-        # Set unique ID to prevent duplicate entries
-        await self.async_set_unique_id(address)
+    async def async_step_bluetooth(self, discovery_info: Any) -> FlowResult:
+        """Handle a pump found by Home Assistant's Bluetooth discovery."""
+        await self.async_set_unique_id(discovery_info.address)
         self._abort_if_unique_id_configured()
-
-        self.context["title_placeholders"] = {"name": name}
-
+        self._name = discovery_info.name or DEFAULT_NAME
+        self.context["title_placeholders"] = {"name": self._name}
         return await self.async_step_confirm()
 
     async def async_step_confirm(self, user_input: dict[str, Any] | None = None) -> FlowResult:
@@ -122,9 +117,7 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         address = self.unique_id
 
         if user_input is not None:
-            ble_device = bluetooth.async_ble_device_from_address(
-                self.hass, address, connectable=True
-            )
+            ble_device = await self._async_wait_for_device(address)
             if ble_device is None:
                 errors["base"] = "not_found"
             else:
@@ -135,7 +128,11 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     _LOGGER.exception("Unexpected error pairing with %s", address)
                     connected = False
                 if not connected:
-                    errors["base"] = "pair_failed"
+                    errors["base"] = {
+                        "connect": "cannot_connect",
+                        "handshake": "handshake_failed",
+                    }.get(device.last_error or "", "pair_failed")
+                    _LOGGER.warning("Pairing flow failed at step: %s", device.last_error)
                 else:
                     try:
                         await device.read_device_info()
@@ -155,36 +152,64 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def _async_scan_for_devices(self) -> dict[str, Any]:
-        """Scan for Grundfos BLE devices."""
-        _LOGGER.debug("Scanning for Grundfos Bluetooth devices using Home Assistant bluetooth")
+    async def _async_wait_for_device(self, address: str) -> Any:
+        """Return the pump's BLEDevice, waiting a while for it to advertise.
 
+        The pump stops advertising while another device (e.g. the Grundfos GO
+        app) is connected, so it may only appear after the user closes the app
+        or presses Connect.
+        """
+        if ble_device := bluetooth.async_ble_device_from_address(
+            self.hass, address, connectable=True
+        ):
+            return ble_device
+        _LOGGER.info("Waiting up to %ss for %s to advertise", DISCOVERY_WAIT, address)
         try:
-            # Get discovered devices from Home Assistant's bluetooth integration
-            discovered = {}
+            info = await bluetooth.async_process_advertisements(
+                self.hass,
+                lambda _info: True,
+                {"address": address, "connectable": True},
+                bluetooth.BluetoothScanningMode.ACTIVE,
+                DISCOVERY_WAIT,
+            )
+        except TimeoutError:
+            return None
+        return info.device
 
-            # Get all bluetooth devices discovered by Home Assistant
-            for service_info in bluetooth.async_discovered_service_info(
-                self.hass, connectable=True
-            ):
-                device = service_info.device
-                # Look for Grundfos devices
-                # Based on btsnoop, we can identify by service UUIDs or name
-                if device.name and any(
-                    keyword in device.name.lower() for keyword in ["grundfos", "scala", "pump"]
-                ):
-                    discovered[device.address] = {
-                        "name": device.name,
-                        "rssi": service_info.rssi,
-                    }
-                    _LOGGER.debug("Found Grundfos device: %s (%s)", device.name, device.address)
+    async def _async_scan_for_devices(self) -> dict[str, Any]:
+        """List nearby Grundfos pumps, strongest signal first.
 
-            self._discovered_devices = discovered
-            return discovered
+        A pump is recognised by the Grundfos GENIBus service (0xFE5D) or by
+        its name. If none match, all connectable devices are listed so the
+        user can still pick theirs by address.
+        """
+        pumps: dict[str, Any] = {}
+        others: dict[str, Any] = {}
+        for info in bluetooth.async_discovered_service_info(self.hass, connectable=True):
+            entry = {"name": info.name or "", "rssi": info.rssi}
+            if _is_grundfos(info):
+                pumps[info.address] = entry
+            else:
+                others[info.address] = entry
+        found = pumps or others
+        self._discovered_devices = dict(
+            sorted(found.items(), key=lambda kv: kv[1]["rssi"] or -999, reverse=True)
+        )
+        _LOGGER.debug("Grundfos scan: %d pumps, %d other devices", len(pumps), len(others))
+        return self._discovered_devices
 
-        except Exception as ex:
-            _LOGGER.error("Error scanning for devices: %s", ex)
-            return {}
+
+def _is_grundfos(info: Any) -> bool:
+    uuids = {u.lower() for u in (info.service_uuids or [])}
+    if GRUNDFOS_SERVICE_UUID in uuids:
+        return True
+    name = (info.name or "").lower()
+    return any(k in name for k in ("grundfos", "scala"))
+
+
+def _label(address: str, info: dict[str, Any]) -> str:
+    name = info["name"] if info["name"] and info["name"] != address else "Unnamed"
+    return f"{name} ({address}, {info['rssi']} dBm)"
 
 
 class OptionsFlowHandler(config_entries.OptionsFlow):
