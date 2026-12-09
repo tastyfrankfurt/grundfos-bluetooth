@@ -19,6 +19,11 @@ _LOGGER = logging.getLogger(__name__)
 
 GENI_CHAR_UUID = "859cffd1-036e-432a-aa28-1a0085b87ba9"
 
+# The app waits 15 s for the pump to start pairing. On reconnects the pump
+# re-encrypts with the stored key straight away.
+BOND_WAIT = 15
+RECONNECT_BOND_WAIT = 5
+
 
 class GrundfosDevice:
     """Represents a Grundfos Bluetooth device."""
@@ -50,8 +55,8 @@ class GrundfosDevice:
     async def connect(self, pair: bool = False) -> bool:
         """Connect to the device.
 
-        With ``pair=True`` a Bluetooth bond is created first. The SCALA1 only
-        accepts a new bond while its Connect button LED is flashing; once
+        ``pair=True`` allows the longer wait for a first-time bond. The SCALA1
+        only offers a new bond while its Connect button LED is flashing; once
         bonded, later connections need no button press (BlueZ re-encrypts the
         link with the stored key).
         """
@@ -78,23 +83,21 @@ class GrundfosDevice:
             # and accessible via self.client.services property
             _LOGGER.debug("GATT services are available via client.services property")
 
-            if pair:
-                self.last_error = "pair"
-                _LOGGER.info("Pairing (bonding) with %s", self.ble_device.address)
-                try:
-                    await self.client.pair()
-                    _LOGGER.info("Paired with %s", self.ble_device.address)
-                except Exception as ex:  # noqa: BLE001
-                    # Some stacks refuse an explicit pair(). BlueZ still bonds by
-                    # itself when the pump demands encryption on first access, so
-                    # carry on and let the handshake decide.
-                    _LOGGER.warning(
-                        "Explicit pairing with %s failed (%s: %s); continuing and "
-                        "relying on the pump to request encryption",
-                        self.ble_device.address,
-                        type(ex).__name__,
-                        ex,
-                    )
+            # Like the Grundfos GO app: never start the bond ourselves. The pump
+            # sends an SMP Security Request once connected (and, if not yet
+            # bonded, only while its Connect LED flashes). Any GATT write before
+            # the link is encrypted makes the pump hang up, so wait for it.
+            self.last_error = "pair"
+            bonded = await self._wait_for_bond(BOND_WAIT if pair else RECONNECT_BOND_WAIT)
+            if bonded is False:
+                _LOGGER.error(
+                    "Pump %s did not bond within %ss. Press Connect on the pump so "
+                    "the blue LED flashes, then try again",
+                    self.ble_device.address,
+                    BOND_WAIT if pair else RECONNECT_BOND_WAIT,
+                )
+                await self.disconnect()
+                return False
 
             # Small delay to let services stabilize
             await asyncio.sleep(0.1)
@@ -145,6 +148,20 @@ class GrundfosDevice:
                     await client.start_notify(self._notify_char, self._notification_handler)
                     _LOGGER.info("✅ Started notifications on %s", self._notify_char.uuid)
 
+                    # The app enables notifications on every characteristic of
+                    # the Grundfos service, one at a time. Mirror that.
+                    for service in client.services:
+                        if self._notify_char not in service.characteristics:
+                            continue
+                        for char in service.characteristics:
+                            if char is self._notify_char or "notify" not in char.properties:
+                                continue
+                            try:
+                                await client.start_notify(char, self._ignore_notification)
+                                _LOGGER.debug("Also enabled notifications on %s", char.uuid)
+                            except BleakError as ex:
+                                _LOGGER.debug("Could not enable %s: %s", char.uuid, ex)
+
                 except BleakError as ex:
                     _LOGGER.error(
                         "Failed to start notifications on %s: %s",
@@ -170,6 +187,56 @@ class GrundfosDevice:
                 "Failed to connect to device %s: %s", self.ble_device.address, ex, exc_info=True
             )
             return False
+
+    def _ignore_notification(self, sender, data: bytearray) -> None:
+        _LOGGER.debug("Notification on secondary characteristic %s: %s", sender, bytes(data).hex())
+
+    def _bluez_device_path(self) -> str | None:
+        """D-Bus path of the device when the local BlueZ backend is in use."""
+        backend = getattr(self.client, "_backend", None)
+        return getattr(backend, "_device_path", None) or getattr(self.client, "_device_path", None)
+
+    async def _wait_for_bond(self, timeout: float) -> bool | None:
+        """Wait until BlueZ reports the link as paired.
+
+        Returns True when bonded, False on timeout, and None when the bond
+        state can't be read (e.g. not the BlueZ backend), after a short pause.
+        """
+        path = self._bluez_device_path()
+        if path is None:
+            _LOGGER.debug("Bond state not readable on this backend; waiting %ss", 2)
+            await asyncio.sleep(2)
+            return None
+        try:
+            from bleak.backends.bluezdbus.manager import get_global_bluez_manager
+
+            manager = await get_global_bluez_manager()
+        except Exception as ex:  # noqa: BLE001
+            _LOGGER.debug("BlueZ manager unavailable (%s); waiting 2s", ex)
+            await asyncio.sleep(2)
+            return None
+
+        if manager.is_paired(path):
+            _LOGGER.debug("%s already bonded", self.ble_device.address)
+            # Give BlueZ a moment to re-encrypt with the stored key.
+            await asyncio.sleep(0.5)
+            return True
+
+        _LOGGER.info(
+            "Waiting up to %ss for %s to request pairing", timeout, self.ble_device.address
+        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            if not self.client or not self.client.is_connected:
+                _LOGGER.warning("Pump dropped the connection while waiting to bond")
+                return False
+            if manager.is_paired(path):
+                _LOGGER.info("Bonded with %s", self.ble_device.address)
+                await asyncio.sleep(0.5)
+                return True
+            await asyncio.sleep(0.25)
+        return False
 
     def _disconnected_callback(self, client: BleakClient) -> None:
         """Handle disconnection."""
