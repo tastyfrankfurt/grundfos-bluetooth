@@ -24,10 +24,11 @@ import os
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 _LOGGER = logging.getLogger("grundfos_bridge")
 
@@ -36,6 +37,12 @@ GENI_CHAR_UUID = "859cffd1-036e-432a-aa28-1a0085b87ba9"
 
 PAIR_WAIT = 30  # seconds to wait for a first-time bond (Connect LED flashing)
 RECONNECT_BOND_WAIT = 8  # seconds to wait for re-encryption on a known pump
+SET_TIMEOUT = 5.0  # pump replies can be slow; wait longer for a SET to be ACKed
+CONFIRM_DELAY = 5.0  # read a changed value back this long after the write
+# Maximum runtime limit offered in Home Assistant (minutes). The pump's own range
+# is not known; the Grundfos GO app was seen using 19, 20 and 45 min.
+MAX_RUNTIME_MIN_MINUTES = 1
+MAX_RUNTIME_MAX_MINUTES = 240
 
 
 # --- Shared protocol code ---------------------------------------------------
@@ -86,6 +93,7 @@ class Config:
         self.base_topic = env("MQTT_BASE_TOPIC", "grundfos").rstrip("/") + "/" + self.node_id
         self.discovery_prefix = env("DISCOVERY_PREFIX", "homeassistant").rstrip("/")
         self.poll_interval = float(env("POLL_INTERVAL", "3"))
+        self.stats_interval = float(env("STATS_INTERVAL", "60"))
 
 
 # --- BlueZ helpers (D-Bus) ---------------------------------------------------
@@ -327,6 +335,65 @@ class Pump:
         reply = await self.request(genibus.status_request(self.address))
         return genibus.parse_status(reply) if reply else None
 
+    async def usage(self) -> dict | None:
+        """Starts and running time, lifetime and today (see genibus.py)."""
+        reply = await self.request(
+            genibus.data_object_request(self.address, genibus.COUNTERS_OBJECT)
+        )
+        counters = genibus.parse_counters(reply) if reply else None
+        reply = await self.request(genibus.data_object_request(self.address, genibus.DAILY_OBJECT))
+        daily = genibus.parse_daily(reply) if reply else None
+        if counters is None and daily is None:
+            return None
+        out: dict = {}
+        if counters is not None:
+            out.update(
+                total_starts=counters.total_starts,
+                total_running_hours=round(counters.total_running_seconds / 3600, 2),
+                powered_on_hours=round(counters.powered_on_seconds / 3600, 1),
+                raw_counters=counters.raw,
+            )
+        if daily is not None:
+            out.update(
+                starts_today=daily.starts_today,
+                running_minutes_today=round(daily.running_seconds_today / 60, 1),
+                starts_yesterday=daily.starts_yesterday,
+                running_minutes_yesterday=(
+                    None
+                    if daily.running_seconds_yesterday is None
+                    else round(daily.running_seconds_yesterday / 60, 1)
+                ),
+                pump_date=time.strftime("%Y-%m-%d", time.gmtime(daily.day_start)),
+            )
+        return out
+
+    async def max_runtime(self):
+        reply = await self.request(
+            genibus.data_object_request(self.address, genibus.MAX_RUNTIME_OBJECT)
+        )
+        return genibus.parse_max_runtime(reply) if reply else None
+
+    async def set_max_runtime(self, enabled: bool | None = None, minutes: float | None = None):
+        """Write the setting; returns what was written if ACKed, else None.
+
+        The parts not given keep the pump's current value.
+        """
+        if enabled is None or minutes is None:
+            current = await self.max_runtime()
+            if current is None:
+                return None
+            if enabled is None:
+                enabled = current.enabled
+            if minutes is None:
+                minutes = current.seconds / 60
+        seconds = round(float(minutes) * 60)
+        reply = await self.request(
+            genibus.set_max_runtime(self.address, enabled, seconds), timeout=SET_TIMEOUT
+        )
+        if reply is None or not genibus.is_data_object_ack(reply):
+            return None
+        return genibus.MaxRuntime(enabled=enabled, seconds=seconds)
+
     async def command(self, cmd_id: int) -> bool:
         reply = await self.request(genibus.command(self.address, cmd_id))
         return bool(reply and genibus.is_ack(reply, genibus.CLASS_COMMAND))
@@ -459,6 +526,33 @@ def discovery_configs(cfg: Config, info: dict[str, str]) -> dict[str, dict]:
             **state,
             **pump_available,
         ),
+        "switch/max_runtime_enabled": entity(
+            "max_runtime_enabled",
+            name="Maximum runtime",
+            icon="mdi:timer-stop-outline",
+            entity_category="config",
+            command_topic=f"{base}/max_runtime_enabled/set",
+            state_topic=f"{base}/max_runtime",
+            value_template="{{ value_json.enabled }}",
+            **pump_available,
+        ),
+        "number/max_runtime_minutes": entity(
+            "max_runtime_minutes",
+            name="Maximum runtime limit",
+            icon="mdi:timer-cog-outline",
+            entity_category="config",
+            device_class="duration",
+            unit_of_measurement="min",
+            min=MAX_RUNTIME_MIN_MINUTES,
+            max=MAX_RUNTIME_MAX_MINUTES,
+            step=1,
+            mode="box",
+            command_topic=f"{base}/max_runtime_minutes/set",
+            state_topic=f"{base}/max_runtime",
+            value_template="{{ value_json.minutes }}",
+            **pump_available,
+        ),
+        **usage_sensors(entity, base, pump_available),
         "binary_sensor/connected": entity(
             "connected",
             name="Bluetooth connected",
@@ -485,6 +579,59 @@ def discovery_configs(cfg: Config, info: dict[str, str]) -> dict[str, dict]:
             entity_category="diagnostic",
             state_topic=f"{base}/error",
             availability_topic=f"{base}/bridge",
+        ),
+    }
+
+
+def usage_sensors(entity, base: str, pump_available: dict) -> dict[str, dict]:
+    """Starts / running time sensors. The SCALA1 reports no flow, power or speed."""
+    stats = {"state_topic": f"{base}/stats", "state_class": "total_increasing"}
+
+    def usage(key: str, name: str, icon: str, unit: str | None = None, **extra) -> dict:
+        if unit:
+            extra.update(device_class="duration", unit_of_measurement=unit)
+        return entity(
+            key,
+            name=name,
+            icon=icon,
+            value_template=f"{{{{ value_json.{key} }}}}",
+            **stats,
+            **pump_available,
+            **extra,
+        )
+
+    day_attrs = "{{ {'yesterday': value_json.%s, 'pump_date': value_json.pump_date} | to_json }}"
+    return {
+        "sensor/total_starts": usage("total_starts", "Total starts", "mdi:counter"),
+        "sensor/total_running_hours": usage(
+            "total_running_hours",
+            "Total running time",
+            "mdi:timer-outline",
+            "h",
+            json_attributes_topic=f"{base}/stats",
+            json_attributes_template="{{ {'raw_counters': value_json.raw_counters} | to_json }}",
+        ),
+        "sensor/starts_today": usage(
+            "starts_today",
+            "Starts today",
+            "mdi:counter",
+            json_attributes_topic=f"{base}/stats",
+            json_attributes_template=day_attrs % "starts_yesterday",
+        ),
+        "sensor/running_minutes_today": usage(
+            "running_minutes_today",
+            "Running time today",
+            "mdi:timer-outline",
+            "min",
+            json_attributes_topic=f"{base}/stats",
+            json_attributes_template=day_attrs % "running_minutes_yesterday",
+        ),
+        "sensor/powered_on_hours": usage(
+            "powered_on_hours",
+            "Powered on time",
+            "mdi:power-plug-outline",
+            "h",
+            entity_category="diagnostic",
         ),
     }
 
@@ -539,6 +686,19 @@ async def run(cfg: Config) -> None:
                         "acknowledged" if ok else "no acknowledge",
                     )
                     await publish_status()
+                    schedule_confirm()
+                elif name in ("max_runtime_enabled", "max_runtime_minutes"):
+                    if name == "max_runtime_enabled":
+                        written = await pump.set_max_runtime(enabled=payload.upper() == "ON")
+                    else:
+                        written = await pump.set_max_runtime(minutes=float(payload))
+                    if written:
+                        _LOGGER.info("Maximum runtime set: %s", written)
+                        publish_max_runtime(written)
+                    else:
+                        _LOGGER.warning("No acknowledge for maximum runtime %s", payload)
+                    # Replies can lag the write: read it back shortly to confirm.
+                    schedule_confirm()
                 elif name == "restart":
                     _LOGGER.info("Restarting pump (stop, then start)")
                     await pump.command(genibus.CMD_STOP)
@@ -547,6 +707,32 @@ async def run(cfg: Config) -> None:
                     await publish_status()
             except Exception as ex:  # noqa: BLE001
                 _LOGGER.warning("Command %s failed: %s", name, ex)
+
+    def publish_max_runtime(setting) -> None:
+        mqtt.publish(
+            "max_runtime",
+            {"enabled": on_off(setting.enabled), "minutes": round(setting.seconds / 60, 1)},
+        )
+
+    async def refresh_max_runtime() -> None:
+        setting = await pump.max_runtime()
+        if setting is not None:
+            publish_max_runtime(setting)
+
+    confirm_task: asyncio.Task | None = None
+
+    def schedule_confirm() -> None:
+        nonlocal confirm_task
+
+        async def confirm() -> None:
+            await asyncio.sleep(CONFIRM_DELAY)
+            if pump.address is not None:
+                await refresh_max_runtime()
+                await publish_status()
+
+        if confirm_task and not confirm_task.done():
+            confirm_task.cancel()
+        confirm_task = asyncio.create_task(confirm())
 
     async def publish_status() -> None:
         status = await pump.status()
@@ -575,10 +761,17 @@ async def run(cfg: Config) -> None:
                 mqtt.publish("link", "online")
                 mqtt.publish("error", "none")
                 backoff = 5.0
+                next_stats = 0.0
                 while not stop.is_set() and not pump.disconnected.is_set():
                     if await pump.request(genibus.keep_alive(pump.address)) is None:
                         _LOGGER.debug("No answer to keep-alive")
                     await publish_status()
+                    if loop.time() >= next_stats:
+                        next_stats = loop.time() + cfg.stats_interval
+                        stats = await pump.usage()
+                        if stats:
+                            mqtt.publish("stats", stats)
+                        await refresh_max_runtime()
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(pump.disconnected.wait(), cfg.poll_interval)
                 _LOGGER.warning("Pump connection lost")

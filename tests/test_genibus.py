@@ -103,3 +103,79 @@ def test_status_accepts_other_byte_before_a4() -> None:
 def test_request_class() -> None:
     assert genibus.request_class(genibus.command(0xE7, genibus.CMD_START)) == genibus.CLASS_COMMAND
     assert genibus.request_class(genibus.status_request(0xE7)) == genibus.CLASS_DATA_OBJECT
+
+
+# Real replies from the 2025-12-13 btsnoop capture
+COUNTERS_REPLY = (
+    "2427f8e70a230000f80200001c000005d90000000500026b54000004a5000002db0000001201e34d8d927e"
+)
+DAILY_REPLY = (
+    "2439f8e70a350001a2010000e6693cac80002000000000000000010005000004a502000b0000014b"
+    "030000000000000400000000000005000100004df3"
+)
+
+
+def _frame(hexstr: str):
+    (raw,) = genibus.FrameAssembler().feed(bytes.fromhex(hexstr))
+    return genibus.parse_frame(raw)
+
+
+def test_usage_requests_match_app():
+    assert (
+        genibus.data_object_request(0xE7, genibus.COUNTERS_OBJECT).hex() == "2707e7f80a035d0001454c"
+    )
+    assert genibus.data_object_request(0xE7, genibus.DAILY_OBJECT).hex() == "2707e7f80a035d03e87c18"
+
+
+def test_counters_from_capture():
+    c = genibus.parse_counters(_frame(COUNTERS_REPLY))
+    assert c.total_starts == 1497
+    assert c.total_running_seconds == 158548
+    assert c.powered_on_seconds == 31673741
+    assert c.raw[4:6] == [731, 18]
+
+
+def test_daily_from_capture():
+    d = genibus.parse_daily(_frame(DAILY_REPLY))
+    assert d.day_start == 0x693CAC80  # 2025-12-13 00:00 UTC
+    assert (d.starts_today, d.running_seconds_today) == (0, 0)
+    assert (d.starts_yesterday, d.running_seconds_yesterday) == (5, 1189)
+
+
+def test_usage_parsers_skip_other_replies():
+    status = _frame("2416f8e70a120001a40300000b8108000000000000000000fa90")
+    assert genibus.parse_counters(status) is None
+    assert genibus.parse_daily(status) is None
+    assert genibus.parse_daily(_frame(COUNTERS_REPLY)) is None
+    assert genibus.parse_counters(_frame(DAILY_REPLY)) is None
+
+
+def test_max_runtime_set_frames_match_app():
+    # Frames the GO app sent while the owner toggled the setting (19 min)
+    assert (
+        genibus.set_max_runtime(0xE7, True, 1140).hex()
+        == "2710e7f80a8c5700c801b90100000301047471ed"
+    )
+    assert (
+        genibus.set_max_runtime(0xE7, False, 1140).hex()
+        == "2710e7f80a8c5700c801b90100000300047446dd"
+    )
+
+
+def test_max_runtime_from_capture():
+    assert (
+        genibus.data_object_request(0xE7, genibus.MAX_RUNTIME_OBJECT).hex()
+        == "2707e7f80a035700c8cae8"
+    )
+    on20 = genibus.parse_max_runtime(_frame("240ef8e70a0a0001b9010000030104b0ed0a"))
+    assert (on20.enabled, on20.seconds) == (True, 1200)
+    off19 = genibus.parse_max_runtime(_frame("240ef8e70a0a0001b90100000300047443f2"))
+    assert (off19.enabled, off19.seconds) == (False, 1140)
+    on45 = genibus.parse_max_runtime(_frame("240ef8e70a0a0001b901000003010a8c39da"))
+    assert (on45.enabled, on45.seconds) == (True, 2700)
+    assert genibus.parse_max_runtime(_frame(COUNTERS_REPLY)) is None
+
+
+def test_data_object_ack():
+    assert genibus.is_data_object_ack(_frame("2405f8e70a0100aea2"))
+    assert not genibus.is_data_object_ack(_frame("240ef8e70a0a0001b9010000030104b0ed0a"))

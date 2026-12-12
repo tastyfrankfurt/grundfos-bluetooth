@@ -12,11 +12,13 @@ from bleak_retry_connector import close_stale_connections_by_address
 from homeassistant.components import bluetooth, persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
     CONF_SCAN_INTERVAL,
+    CONFIRM_REFRESH_DELAY,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     KEEP_ALIVE_INTERVAL,
@@ -41,6 +43,7 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._device_info_read: bool = False  # Track if device info has been read
         self._keep_alive_task: asyncio.Task | None = None
         self._connect_failures = 0
+        self._confirm_cancel: CALLBACK_TYPE | None = None
 
         # Get scan interval from options, fallback to default
         scan_interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
@@ -73,7 +76,21 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise UpdateFailed("Pump stopped answering")
 
         await self.device.read_pump_status()
+        await self.device.read_usage()
+        await self.device.read_max_runtime()
         return self.device.get_data()
+
+    def schedule_confirm_refresh(self) -> None:
+        """Re-read the pump a few seconds after a change, to confirm it took."""
+        if self._confirm_cancel:
+            self._confirm_cancel()
+
+        @callback
+        def _refresh(_now) -> None:
+            self._confirm_cancel = None
+            self.hass.async_create_task(self.async_request_refresh())
+
+        self._confirm_cancel = async_call_later(self.hass, CONFIRM_REFRESH_DELAY, _refresh)
 
     def adopt_device(self, device: GrundfosDevice) -> None:
         """Take over a device the config flow already connected and handshaked."""
@@ -201,6 +218,9 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_shutdown(self) -> None:
         """Shutdown the coordinator."""
+        if self._confirm_cancel:
+            self._confirm_cancel()
+            self._confirm_cancel = None
         if self._keep_alive_task:
             self._keep_alive_task.cancel()
             self._keep_alive_task = None

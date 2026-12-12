@@ -15,6 +15,11 @@ from bleak_retry_connector import (
 
 from . import genibus
 
+# Bluetooth replies from the pump can be slow: give a SET longer to be ACKed,
+# and when the ACK is lost read the value back after these delays (seconds).
+SET_TIMEOUT = 5.0
+READ_BACK_DELAYS = (2.0, 5.0)
+
 _LOGGER = logging.getLogger(__name__)
 
 GENI_CHAR_UUID = "859cffd1-036e-432a-aa28-1a0085b87ba9"
@@ -630,6 +635,100 @@ class GrundfosDevice:
             status_raw=status.raw,
         )
         return self._data
+
+    async def read_usage(self) -> dict[str, Any]:
+        """Read starts and running time (lifetime and today) over GENIBus."""
+        if self.pump_address is None:
+            return self._data
+        reply = await self.request(
+            genibus.data_object_request(self.pump_address, genibus.COUNTERS_OBJECT)
+        )
+        counters = genibus.parse_counters(reply) if reply else None
+        if counters is None:
+            _LOGGER.debug("No usable counters reply from the pump: %s", reply)
+        else:
+            self._data.update(
+                total_starts=counters.total_starts,
+                total_running_hours=round(counters.total_running_seconds / 3600, 2),
+                powered_on_hours=round(counters.powered_on_seconds / 3600, 1),
+                counters_raw=counters.raw,
+            )
+        reply = await self.request(
+            genibus.data_object_request(self.pump_address, genibus.DAILY_OBJECT)
+        )
+        daily = genibus.parse_daily(reply) if reply else None
+        if daily is None:
+            _LOGGER.debug("No usable daily history reply from the pump: %s", reply)
+        else:
+            self._data.update(
+                starts_today=daily.starts_today,
+                running_minutes_today=round(daily.running_seconds_today / 60, 1),
+                starts_yesterday=daily.starts_yesterday,
+                running_minutes_yesterday=(
+                    None
+                    if daily.running_seconds_yesterday is None
+                    else round(daily.running_seconds_yesterday / 60, 1)
+                ),
+                pump_day_start=daily.day_start,
+            )
+        return self._data
+
+    async def read_max_runtime(self) -> dict[str, Any]:
+        """Read the pump's maximum runtime protection setting."""
+        if self.pump_address is None:
+            return self._data
+        reply = await self.request(
+            genibus.data_object_request(self.pump_address, genibus.MAX_RUNTIME_OBJECT)
+        )
+        setting = genibus.parse_max_runtime(reply) if reply else None
+        if setting is None:
+            _LOGGER.debug("No usable maximum runtime reply from the pump: %s", reply)
+            return self._data
+        self._data.update(
+            max_runtime_enabled=setting.enabled,
+            max_runtime_minutes=round(setting.seconds / 60, 1),
+        )
+        return self._data
+
+    async def set_max_runtime(
+        self, enabled: bool | None = None, minutes: float | None = None
+    ) -> bool:
+        """Change the maximum runtime setting; unchanged parts keep the pump's value.
+
+        Bluetooth answers can be slow, so an ACK is taken as success and the
+        stored value is updated straight away (callers re-read it later to
+        confirm). If the ACK is lost, the value is read back after a delay to
+        see whether the change took anyway.
+        """
+        if self.pump_address is None:
+            raise RuntimeError("Handshake has not been done")
+        if enabled is None or minutes is None:
+            await self.read_max_runtime()
+            if "max_runtime_minutes" not in self._data:
+                return False
+        if enabled is None:
+            enabled = self._data["max_runtime_enabled"]
+        if minutes is None:
+            minutes = self._data["max_runtime_minutes"]
+        seconds = round(minutes * 60)
+        reply = await self.request(
+            genibus.set_max_runtime(self.pump_address, enabled, seconds), timeout=SET_TIMEOUT
+        )
+        if reply is not None and genibus.is_data_object_ack(reply):
+            self._data.update(
+                max_runtime_enabled=enabled, max_runtime_minutes=round(seconds / 60, 1)
+            )
+            return True
+        _LOGGER.warning("No ACK for the maximum runtime change (%s); checking the pump", reply)
+        for delay in READ_BACK_DELAYS:
+            await asyncio.sleep(delay)
+            await self.read_max_runtime()
+            if (
+                self._data.get("max_runtime_enabled") == enabled
+                and round(self._data.get("max_runtime_minutes", -1) * 60) == seconds
+            ):
+                return True
+        return False
 
     async def set_enabled(self, enabled: bool) -> bool:
         """Enable (START) or disable (STOP) the pump. Returns True if ACKed."""
