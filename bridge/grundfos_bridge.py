@@ -37,6 +37,12 @@ GENI_CHAR_UUID = "859cffd1-036e-432a-aa28-1a0085b87ba9"
 
 PAIR_WAIT = 30  # seconds to wait for a first-time bond (Connect LED flashing)
 RECONNECT_BOND_WAIT = 8  # seconds to wait for re-encryption on a known pump
+SET_TIMEOUT = 5.0  # pump replies can be slow; wait longer for a SET to be ACKed
+CONFIRM_DELAY = 5.0  # read a changed value back this long after the write
+# Maximum runtime limit offered in Home Assistant (minutes). The pump's own range
+# is not known; the Grundfos GO app was seen using 19, 20 and 45 min.
+MAX_RUNTIME_MIN_MINUTES = 1
+MAX_RUNTIME_MAX_MINUTES = 240
 
 
 # --- Shared protocol code ---------------------------------------------------
@@ -361,6 +367,33 @@ class Pump:
             )
         return out
 
+    async def max_runtime(self):
+        reply = await self.request(
+            genibus.data_object_request(self.address, genibus.MAX_RUNTIME_OBJECT)
+        )
+        return genibus.parse_max_runtime(reply) if reply else None
+
+    async def set_max_runtime(self, enabled: bool | None = None, minutes: float | None = None):
+        """Write the setting; returns what was written if ACKed, else None.
+
+        The parts not given keep the pump's current value.
+        """
+        if enabled is None or minutes is None:
+            current = await self.max_runtime()
+            if current is None:
+                return None
+            if enabled is None:
+                enabled = current.enabled
+            if minutes is None:
+                minutes = current.seconds / 60
+        seconds = round(float(minutes) * 60)
+        reply = await self.request(
+            genibus.set_max_runtime(self.address, enabled, seconds), timeout=SET_TIMEOUT
+        )
+        if reply is None or not genibus.is_data_object_ack(reply):
+            return None
+        return genibus.MaxRuntime(enabled=enabled, seconds=seconds)
+
     async def command(self, cmd_id: int) -> bool:
         reply = await self.request(genibus.command(self.address, cmd_id))
         return bool(reply and genibus.is_ack(reply, genibus.CLASS_COMMAND))
@@ -491,6 +524,32 @@ def discovery_configs(cfg: Config, info: dict[str, str]) -> dict[str, dict]:
             icon="mdi:water",
             value_template="{{ value_json.demand }}",
             **state,
+            **pump_available,
+        ),
+        "switch/max_runtime_enabled": entity(
+            "max_runtime_enabled",
+            name="Maximum runtime",
+            icon="mdi:timer-stop-outline",
+            entity_category="config",
+            command_topic=f"{base}/max_runtime_enabled/set",
+            state_topic=f"{base}/max_runtime",
+            value_template="{{ value_json.enabled }}",
+            **pump_available,
+        ),
+        "number/max_runtime_minutes": entity(
+            "max_runtime_minutes",
+            name="Maximum runtime limit",
+            icon="mdi:timer-cog-outline",
+            entity_category="config",
+            device_class="duration",
+            unit_of_measurement="min",
+            min=MAX_RUNTIME_MIN_MINUTES,
+            max=MAX_RUNTIME_MAX_MINUTES,
+            step=1,
+            mode="box",
+            command_topic=f"{base}/max_runtime_minutes/set",
+            state_topic=f"{base}/max_runtime",
+            value_template="{{ value_json.minutes }}",
             **pump_available,
         ),
         **usage_sensors(entity, base, pump_available),
@@ -627,6 +686,19 @@ async def run(cfg: Config) -> None:
                         "acknowledged" if ok else "no acknowledge",
                     )
                     await publish_status()
+                    schedule_confirm()
+                elif name in ("max_runtime_enabled", "max_runtime_minutes"):
+                    if name == "max_runtime_enabled":
+                        written = await pump.set_max_runtime(enabled=payload.upper() == "ON")
+                    else:
+                        written = await pump.set_max_runtime(minutes=float(payload))
+                    if written:
+                        _LOGGER.info("Maximum runtime set: %s", written)
+                        publish_max_runtime(written)
+                    else:
+                        _LOGGER.warning("No acknowledge for maximum runtime %s", payload)
+                    # Replies can lag the write: read it back shortly to confirm.
+                    schedule_confirm()
                 elif name == "restart":
                     _LOGGER.info("Restarting pump (stop, then start)")
                     await pump.command(genibus.CMD_STOP)
@@ -635,6 +707,32 @@ async def run(cfg: Config) -> None:
                     await publish_status()
             except Exception as ex:  # noqa: BLE001
                 _LOGGER.warning("Command %s failed: %s", name, ex)
+
+    def publish_max_runtime(setting) -> None:
+        mqtt.publish(
+            "max_runtime",
+            {"enabled": on_off(setting.enabled), "minutes": round(setting.seconds / 60, 1)},
+        )
+
+    async def refresh_max_runtime() -> None:
+        setting = await pump.max_runtime()
+        if setting is not None:
+            publish_max_runtime(setting)
+
+    confirm_task: asyncio.Task | None = None
+
+    def schedule_confirm() -> None:
+        nonlocal confirm_task
+
+        async def confirm() -> None:
+            await asyncio.sleep(CONFIRM_DELAY)
+            if pump.address is not None:
+                await refresh_max_runtime()
+                await publish_status()
+
+        if confirm_task and not confirm_task.done():
+            confirm_task.cancel()
+        confirm_task = asyncio.create_task(confirm())
 
     async def publish_status() -> None:
         status = await pump.status()
@@ -673,6 +771,7 @@ async def run(cfg: Config) -> None:
                         stats = await pump.usage()
                         if stats:
                             mqtt.publish("stats", stats)
+                        await refresh_max_runtime()
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(pump.disconnected.wait(), cfg.poll_interval)
                 _LOGGER.warning("Pump connection lost")

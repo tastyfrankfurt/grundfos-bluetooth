@@ -148,3 +148,34 @@ def test_usage_parsers_skip_other_replies():
     assert genibus.parse_daily(status) is None
     assert genibus.parse_daily(_frame(COUNTERS_REPLY)) is None
     assert genibus.parse_counters(_frame(DAILY_REPLY)) is None
+
+
+def test_max_runtime_set_frames_match_app():
+    # Frames the GO app sent while the owner toggled the setting (19 min)
+    assert (
+        genibus.set_max_runtime(0xE7, True, 1140).hex()
+        == "2710e7f80a8c5700c801b90100000301047471ed"
+    )
+    assert (
+        genibus.set_max_runtime(0xE7, False, 1140).hex()
+        == "2710e7f80a8c5700c801b90100000300047446dd"
+    )
+
+
+def test_max_runtime_from_capture():
+    assert (
+        genibus.data_object_request(0xE7, genibus.MAX_RUNTIME_OBJECT).hex()
+        == "2707e7f80a035700c8cae8"
+    )
+    on20 = genibus.parse_max_runtime(_frame("240ef8e70a0a0001b9010000030104b0ed0a"))
+    assert (on20.enabled, on20.seconds) == (True, 1200)
+    off19 = genibus.parse_max_runtime(_frame("240ef8e70a0a0001b90100000300047443f2"))
+    assert (off19.enabled, off19.seconds) == (False, 1140)
+    on45 = genibus.parse_max_runtime(_frame("240ef8e70a0a0001b901000003010a8c39da"))
+    assert (on45.enabled, on45.seconds) == (True, 2700)
+    assert genibus.parse_max_runtime(_frame(COUNTERS_REPLY)) is None
+
+
+def test_data_object_ack():
+    assert genibus.is_data_object_ack(_frame("2405f8e70a0100aea2"))
+    assert not genibus.is_data_object_ack(_frame("240ef8e70a0a0001b9010000030104b0ed0a"))

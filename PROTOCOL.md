@@ -165,9 +165,24 @@ Decoded from three captures and checked against each other:
 for any measured value except unit family/type/version. Object `0x5E/0x0004` (electrical data
 on the ALPHA HWR) returns a single byte on the SCALA1.
 
+### Maximum runtime (class 10, object 0x57/0x00C8)
+
+The pump's own overrun protection: when on, the pump stops and raises an alarm after running
+continuously for longer than the limit. Captured while the owner changed it in the GO app
+(20 min to 19 min, then off and on again); a later capture showed it on at 45 min.
+
+| Frame | Meaning |
+|---|---|
+| `2707e7f80a035700c8cae8` | Read. Reply type `b9`, payload `[on 0/1] [uint16 limit, seconds]`, e.g. `01 04b0` = on, 20 min |
+| `2710e7f80a8c5700c8 01b9010000 03 01 0474 71ed` | Set on, 1140 s (19 min). Data = object + `01 b9 01 00 00 03` + payload |
+| `2405f8e70a0100aea2` | ACK (class 10, data `00`) |
+
+Replies can lag: the integration and bridge wait up to 5 s for the ACK and read the value back
+5 s after a change to confirm it. The range the pump accepts is not known (HA offers 1-240 min).
+
 Other objects the app reads: `0x58/0x0000` active alarms and `0x58/0x000B` active warnings
 (uint16 codes), `0x58/0x27D8`... the event log (one entry per sub id, with a Unix timestamp),
-`0x5E/0x0064` the pump clock (the app sets it on connect), `0x57/0x00C8`, `0x58/0x0072`,
+`0x5E/0x0064` the pump clock (the app sets it on connect), `0x58/0x0072`,
 `0x58/0x0078` and `0xCA/0x0009` settings the app writes back.
 
 Older unknowns from the captures:

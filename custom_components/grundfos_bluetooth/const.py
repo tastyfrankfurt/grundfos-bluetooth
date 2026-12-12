@@ -31,3 +31,12 @@ PENDING_DEVICES = "pending_devices"
 # Model: SCALA1 3-45 1x230V 50Hz
 # Serial pattern: 99530420
 # Firmware pattern: 99545258V01.00.02.000001
+
+# Maximum runtime limit offered in Home Assistant, in minutes. The pump's own
+# range is not known; the Grundfos GO app was seen using 19, 20 and 45 min.
+MAX_RUNTIME_MIN_MINUTES = 1
+MAX_RUNTIME_MAX_MINUTES = 240
+
+# After a change, read the pump again this many seconds later to confirm it
+# took: Bluetooth replies can lag behind the write.
+CONFIRM_REFRESH_DELAY = 5

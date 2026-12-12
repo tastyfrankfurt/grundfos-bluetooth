@@ -345,3 +345,51 @@ def parse_daily(frame: Frame) -> DailyUsage | None:
         starts_yesterday=yesterday[0] if yesterday else None,
         running_seconds_yesterday=yesterday[1] if yesterday else None,
     )
+
+
+# --- Maximum runtime (class 10 data object 0x57, sub id 0x00C8) -------------
+# The pump's own overrun protection: when enabled, the pump stops and raises
+# an alarm after running continuously for longer than the limit. Seen in the
+# captures while the owner changed it in the Grundfos GO app (20 -> 19 min,
+# then off and on again); a later capture showed it on at 45 min.
+#   reply payload: [enabled 0/1] [uint16 limit in seconds]
+#   SET data:      57 00 c8  01 b9 01 00 00 03  [enabled] [seconds hi] [lo]
+#   ACK:           class 10 reply with data 00
+MAX_RUNTIME_OBJECT = bytes.fromhex("5700c8")
+MAX_RUNTIME_TYPE = 0xB9
+MAX_RUNTIME_SET_HEADER = bytes([0x01, MAX_RUNTIME_TYPE, 0x01, 0x00, 0x00, 0x03])
+
+
+@dataclass
+class MaxRuntime:
+    enabled: bool
+    seconds: int
+
+
+def parse_max_runtime(frame: Frame) -> MaxRuntime | None:
+    payload = data_object_payload(frame, MAX_RUNTIME_TYPE)
+    if payload is None or len(payload) < 3:
+        return None
+    return MaxRuntime(enabled=bool(payload[0]), seconds=int.from_bytes(payload[1:3], "big"))
+
+
+def set_max_runtime(
+    dest: int, enabled: bool, seconds: int, src: int = DEFAULT_SOURCE_ADDRESS
+) -> bytes:
+    """SET frame for the maximum runtime setting, exactly as the GO app sends it."""
+    if not 0 < seconds <= 0xFFFF:
+        raise ValueError("seconds out of range")
+    data = (
+        MAX_RUNTIME_OBJECT
+        + MAX_RUNTIME_SET_HEADER
+        + bytes([1 if enabled else 0])
+        + seconds.to_bytes(2, "big")
+    )
+    return build_frame(dest, [Apdu(CLASS_DATA_OBJECT, OP_SET, data)], src)
+
+
+def is_data_object_ack(frame: Frame) -> bool:
+    """True for the pump's plain "OK" answer to a class 10 SET."""
+    return any(
+        a.klass == CLASS_DATA_OBJECT and a.op == 0 and a.data == b"\x00" for a in frame.apdus
+    )
