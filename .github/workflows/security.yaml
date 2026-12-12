@@ -1,0 +1,98 @@
+name: Security scans
+
+# Open source SAST and SCA. These run alongside "Validate and release" but are
+# not dependencies of its release job, so a scanner hiccup never blocks a
+# release. Findings show up under the repository's Security > Code scanning tab.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # SAST: GitHub CodeQL for the Python code and for the workflow files
+  # themselves (injection, over-broad tokens, untrusted checkouts).
+  codeql:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, actions]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
+
+  # SAST: Bandit, a Python security linter. Fails the check on medium or
+  # higher severity findings; all findings are uploaded to Code scanning.
+  bandit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - run: pip install "bandit[sarif]"
+      - name: Report all findings to Code scanning
+        run: bandit -r custom_components bridge parse_btsnoop.py -f sarif -o bandit.sarif --exit-zero
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: bandit.sarif
+          category: bandit
+      - name: Fail on medium or high severity
+        run: bandit -r custom_components bridge parse_btsnoop.py --severity-level medium
+
+  # SCA: pip-audit against the environment CI actually builds (Home Assistant
+  # plus the test harness). The integration itself ships no Python
+  # requirements, and Home Assistant users get these packages from their HA
+  # install, so this is advisory: known CVEs are listed in the job summary and
+  # raised as a warning annotation, but the check stays green. It goes red
+  # only if pip-audit itself errors.
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install the CI environment
+        run: |
+          pip install -r requirements_test.txt pip-audit
+          components=$(python -c "import homeassistant, os; print(os.path.dirname(homeassistant.__file__))")/components
+          pip install $(jq -r '.requirements[]' "$components/bluetooth/manifest.json" "$components/usb/manifest.json")
+      - name: Audit installed packages
+        run: |
+          status=0
+          pip-audit --skip-editable --desc off -f markdown -o audit.md || status=$?
+          {
+            echo "## pip-audit"
+            echo
+            echo "Known vulnerabilities in the CI test environment (Home Assistant and its dependencies)."
+            echo
+            cat audit.md 2>/dev/null
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            if [ -s audit.md ]; then
+              echo "::warning title=pip-audit::Known vulnerabilities in Home Assistant's dependencies; see the job summary."
+            else
+              exit "$status"
+            fi
+          fi

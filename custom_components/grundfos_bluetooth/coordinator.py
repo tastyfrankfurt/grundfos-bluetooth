@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import timedelta
 from typing import Any
@@ -68,7 +69,8 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self.device or not self.device.is_connected:
             await self._ensure_connection()
 
-        assert self.device is not None
+        if self.device is None:
+            raise UpdateFailed("Pump is not connected")
         if not await self.device.keep_alive():
             # One retry before declaring the link dead.
             if not await self.device.keep_alive():
@@ -125,10 +127,8 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _mark_lost(self) -> None:
         if self.device:
-            try:
+            with contextlib.suppress(Exception):
                 await self.device.disconnect()
-            except Exception:  # noqa: BLE001
-                pass
 
     def _ask_for_connect_button(self) -> None:
         persistent_notification.async_create(

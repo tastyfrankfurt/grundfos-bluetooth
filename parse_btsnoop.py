@@ -214,8 +214,8 @@ class BtsnoopParser:
             decoded = data.decode('ascii')
             if all(c.isprintable() or c.isspace() for c in decoded):
                 return f'"{decoded}"'
-        except:
-            pass
+        except UnicodeDecodeError:
+            return ""
         return ""
 
     def print_summary(self):
