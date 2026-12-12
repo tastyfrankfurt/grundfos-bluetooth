@@ -200,10 +200,17 @@ def is_ack(frame: Frame, klass: int) -> bool:
 
 # --- Status (class 10 data object 0x5B, sub id 0x00A4) ---------------------
 # Seen in captures: reply 24 16 f8 e7 0a 12 00 01 a4 03 00 00 0b S1 S2 ...
+# The forum ESPHome controller only checks that the third data byte is 0xA4
+# and reads S1/S2 at data[7]/data[8]; the byte before it varies.
 STATUS_OBJECT = bytes.fromhex("5b00a4")
 STATUS_S1_DISABLED = 0x04
 STATUS_S1_DEMAND = 0x40
 STATUS_S2_MOTOR_MASK = 0x03  # 0x03 running, 0x02 running down, 0x00 stopped
+
+
+def request_class(frame: bytes) -> int | None:
+    """Class of the first APDU in a request frame built by ``build_frame``."""
+    return frame[4] if len(frame) > 6 else None
 
 
 def status_request(dest: int, src: int = DEFAULT_SOURCE_ADDRESS) -> bytes:
@@ -223,14 +230,16 @@ def parse_status(frame: Frame) -> PumpStatus | None:
     """Decode the status reply, or None if it is not one."""
     for apdu in frame.apdus:
         data = apdu.data
-        if apdu.klass != CLASS_DATA_OBJECT or len(data) < 9 or data[1:3] != b"\x01\xa4":
+        if apdu.klass != CLASS_DATA_OBJECT or len(data) < 9 or data[2] != STATUS_OBJECT[2]:
             continue
         s1, s2 = data[7], data[8]
         motor = s2 & STATUS_S2_MOTOR_MASK
         return PumpStatus(
             enabled=not s1 & STATUS_S1_DISABLED,
             demand=bool(s1 & STATUS_S1_DEMAND),
-            running=motor == 0x03,
+            # 0x03 (seen) or 0x01 means turning; 0x02 alone is the run-down
+            # after a stop. The forum controller treats any bit as running.
+            running=motor in (0x01, 0x03),
             running_down=motor == 0x02,
             raw=f"{s1:02x} {s2:02x}",
         )

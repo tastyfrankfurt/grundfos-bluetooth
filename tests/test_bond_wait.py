@@ -58,3 +58,22 @@ def test_in_pairing_mode_reads_advert_flag() -> None:
     assert gd.in_pairing_mode({}) is None
     assert gd.in_pairing_mode(None) is None
     assert gd.in_pairing_mode({uuid: b"\x03\x01"}) is None
+
+
+async def test_request_skips_unrelated_late_reply() -> None:
+    """A late keep-alive reply must not be taken as the START acknowledge."""
+    from custom_components.grundfos_bluetooth import genibus
+
+    dev = gd.GrundfosDevice(types.SimpleNamespace(address="AA", name=None))
+    dev.client = MagicMock(is_connected=True, write_gatt_char=AsyncMock())
+    dev._write_char = MagicMock(uuid="x")
+    late = genibus.Frame(0x24, 0xF8, 0xE7, [genibus.Apdu(genibus.CLASS_MEASURED, 0, b"\x39")])
+    ack = genibus.Frame(0x24, 0xF8, 0xE7, [genibus.Apdu(genibus.CLASS_COMMAND, 0, b"")])
+
+    async def write(*_args, **_kwargs):
+        dev._response_queue.put_nowait(late)
+        dev._response_queue.put_nowait(ack)
+
+    dev.client.write_gatt_char.side_effect = write
+    reply = await dev.request(genibus.command(0xE7, genibus.CMD_START))
+    assert reply is ack
