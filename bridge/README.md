@@ -16,7 +16,7 @@ What you get in Home Assistant, on a device called after `PUMP_NAME`:
 | Maximum runtime limit (config number) | That limit in minutes (1-240) |
 | Alarm, Warning (sensors) | The active alarm or warning by name (e.g. Dry running, Maximum runtime exceeded), or `None` |
 | Alarm active (binary sensor) | On while the pump has an alarm |
-| Reset alarm (button) | Clears the alarm, like Reset on the pump panel (not yet confirmed on a SCALA1) |
+| Reset alarm (button) | Clears the alarm, like Reset on the pump panel (confirmed on a SCALA1 after a maximum runtime overrun) |
 | Motor running (binary sensor) | The motor is running |
 | Water demand (binary sensor) | The pump sees water demand (a tap is open) |
 | Total starts, Total running time (sensors) | Lifetime counters kept by the pump (read once a minute) |

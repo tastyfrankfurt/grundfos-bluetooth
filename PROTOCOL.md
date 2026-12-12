@@ -186,7 +186,7 @@ Replies can lag: the integration and bridge wait up to 5 s for the ACK and read 
 |---|---|
 | `2707e7f80a03580000be9d` | Active alarms (0x58/0x0000). Reply type `e9`, payload big-endian uint16 codes, 0 = empty. `0000` = none |
 | `2707e7f80a0358000b0ff6` | Active warnings (0x58/0x000B), same layout |
-| `2705e7f8038102a503` | Reset alarm (class 3, command 2). Standard GENIBus, not yet confirmed on a SCALA1: expect `03 00` (OK) or `03 81 02` (unknown command) |
+| `2705e7f8038102a503` | Reset alarm (class 3, command 2). Confirmed on a SCALA1 (2026-12-12): it cleared a real maximum runtime exceeded (245) alarm |
 
 The event log (0x58/0x27D8 to 0x58/0x27FF, one entry per sub id, type `f4`) holds 11 byte entries
 `[uint16 sequence] [uint16 code] [00 00] [01 raised / 02 cleared] [uint32 Unix time]`. On this
