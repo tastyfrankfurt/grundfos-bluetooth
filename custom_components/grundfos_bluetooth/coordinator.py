@@ -131,9 +131,12 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _ensure_connection(self) -> None:
         """Connect and do the GENIBus handshake."""
-        self._ble_device = bluetooth.async_ble_device_from_address(
-            self.hass, self.device_address, connectable=True
-        ) or await self._free_stale_connection()
+        self._ble_device = (
+            bluetooth.async_ble_device_from_address(
+                self.hass, self.device_address, connectable=True
+            )
+            or await self._free_stale_connection()
+        )
         if not self._ble_device:
             raise UpdateFailed(
                 f"Pump {self.device_address} is not visible. Check it is powered and "
