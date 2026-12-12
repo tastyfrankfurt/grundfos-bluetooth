@@ -73,13 +73,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload config entry."""
-    _LOGGER.debug("Reloading Grundfos Bluetooth integration entry")
+    """Reload the entry when its options change.
 
-    # Unload the entry first
-    if not await async_unload_entry(hass, entry):
-        _LOGGER.error("Failed to unload entry during reload")
-        return
-
-    # Setup the entry again
-    await async_setup_entry(hass, entry)
+    Let Home Assistant do the unload/setup, so platforms are not forwarded
+    twice and the entry's state stays consistent.
+    """
+    await hass.config_entries.async_reload(entry.entry_id)

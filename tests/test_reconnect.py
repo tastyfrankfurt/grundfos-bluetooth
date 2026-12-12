@@ -52,3 +52,26 @@ async def test_still_not_visible_raises(hass) -> None:
         pytest.raises(UpdateFailed),
     ):
         await c._ensure_connection()
+
+
+async def test_failed_connect_frees_stale_link(hass) -> None:
+    c = _coordinator(hass)
+    device = MagicMock(connect=AsyncMock(return_value=False))
+    close = AsyncMock()
+    with (
+        patch.object(coord.bluetooth, "async_ble_device_from_address", return_value=MagicMock()),
+        patch.object(coord, "close_stale_connections_by_address", close),
+        patch.object(coord, "GrundfosDevice", return_value=device),
+        pytest.raises(UpdateFailed),
+    ):
+        await c._ensure_connection()
+    close.assert_awaited_once_with(ADDRESS)
+
+
+async def test_shutdown_frees_stale_link(hass) -> None:
+    c = _coordinator(hass)
+    c.device = MagicMock(disconnect=AsyncMock())
+    close = AsyncMock()
+    with patch.object(coord, "close_stale_connections_by_address", close):
+        await c.async_shutdown()
+    close.assert_awaited_once_with(ADDRESS)
