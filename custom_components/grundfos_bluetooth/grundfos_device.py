@@ -631,6 +631,43 @@ class GrundfosDevice:
         )
         return self._data
 
+    async def read_usage(self) -> dict[str, Any]:
+        """Read starts and running time (lifetime and today) over GENIBus."""
+        if self.pump_address is None:
+            return self._data
+        reply = await self.request(
+            genibus.data_object_request(self.pump_address, genibus.COUNTERS_OBJECT)
+        )
+        counters = genibus.parse_counters(reply) if reply else None
+        if counters is None:
+            _LOGGER.debug("No usable counters reply from the pump: %s", reply)
+        else:
+            self._data.update(
+                total_starts=counters.total_starts,
+                total_running_hours=round(counters.total_running_seconds / 3600, 2),
+                powered_on_hours=round(counters.powered_on_seconds / 3600, 1),
+                counters_raw=counters.raw,
+            )
+        reply = await self.request(
+            genibus.data_object_request(self.pump_address, genibus.DAILY_OBJECT)
+        )
+        daily = genibus.parse_daily(reply) if reply else None
+        if daily is None:
+            _LOGGER.debug("No usable daily history reply from the pump: %s", reply)
+        else:
+            self._data.update(
+                starts_today=daily.starts_today,
+                running_minutes_today=round(daily.running_seconds_today / 60, 1),
+                starts_yesterday=daily.starts_yesterday,
+                running_minutes_yesterday=(
+                    None
+                    if daily.running_seconds_yesterday is None
+                    else round(daily.running_seconds_yesterday / 60, 1)
+                ),
+                pump_day_start=daily.day_start,
+            )
+        return self._data
+
     async def set_enabled(self, enabled: bool) -> bool:
         """Enable (START) or disable (STOP) the pump. Returns True if ACKed."""
         if self.pump_address is None:

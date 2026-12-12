@@ -103,3 +103,48 @@ def test_status_accepts_other_byte_before_a4() -> None:
 def test_request_class() -> None:
     assert genibus.request_class(genibus.command(0xE7, genibus.CMD_START)) == genibus.CLASS_COMMAND
     assert genibus.request_class(genibus.status_request(0xE7)) == genibus.CLASS_DATA_OBJECT
+
+
+# Real replies from the 2025-12-13 btsnoop capture
+COUNTERS_REPLY = (
+    "2427f8e70a230000f80200001c000005d90000000500026b54000004a5000002db0000001201e34d8d927e"
+)
+DAILY_REPLY = (
+    "2439f8e70a350001a2010000e6693cac80002000000000000000010005000004a502000b0000014b"
+    "030000000000000400000000000005000100004df3"
+)
+
+
+def _frame(hexstr: str):
+    (raw,) = genibus.FrameAssembler().feed(bytes.fromhex(hexstr))
+    return genibus.parse_frame(raw)
+
+
+def test_usage_requests_match_app():
+    assert (
+        genibus.data_object_request(0xE7, genibus.COUNTERS_OBJECT).hex() == "2707e7f80a035d0001454c"
+    )
+    assert genibus.data_object_request(0xE7, genibus.DAILY_OBJECT).hex() == "2707e7f80a035d03e87c18"
+
+
+def test_counters_from_capture():
+    c = genibus.parse_counters(_frame(COUNTERS_REPLY))
+    assert c.total_starts == 1497
+    assert c.total_running_seconds == 158548
+    assert c.powered_on_seconds == 31673741
+    assert c.raw[4:6] == [731, 18]
+
+
+def test_daily_from_capture():
+    d = genibus.parse_daily(_frame(DAILY_REPLY))
+    assert d.day_start == 0x693CAC80  # 2025-12-13 00:00 UTC
+    assert (d.starts_today, d.running_seconds_today) == (0, 0)
+    assert (d.starts_yesterday, d.running_seconds_yesterday) == (5, 1189)
+
+
+def test_usage_parsers_skip_other_replies():
+    status = _frame("2416f8e70a120001a40300000b8108000000000000000000fa90")
+    assert genibus.parse_counters(status) is None
+    assert genibus.parse_daily(status) is None
+    assert genibus.parse_daily(_frame(COUNTERS_REPLY)) is None
+    assert genibus.parse_counters(_frame(DAILY_REPLY)) is None

@@ -24,10 +24,11 @@ import os
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 _LOGGER = logging.getLogger("grundfos_bridge")
 
@@ -86,6 +87,7 @@ class Config:
         self.base_topic = env("MQTT_BASE_TOPIC", "grundfos").rstrip("/") + "/" + self.node_id
         self.discovery_prefix = env("DISCOVERY_PREFIX", "homeassistant").rstrip("/")
         self.poll_interval = float(env("POLL_INTERVAL", "3"))
+        self.stats_interval = float(env("STATS_INTERVAL", "60"))
 
 
 # --- BlueZ helpers (D-Bus) ---------------------------------------------------
@@ -327,6 +329,38 @@ class Pump:
         reply = await self.request(genibus.status_request(self.address))
         return genibus.parse_status(reply) if reply else None
 
+    async def usage(self) -> dict | None:
+        """Starts and running time, lifetime and today (see genibus.py)."""
+        reply = await self.request(
+            genibus.data_object_request(self.address, genibus.COUNTERS_OBJECT)
+        )
+        counters = genibus.parse_counters(reply) if reply else None
+        reply = await self.request(genibus.data_object_request(self.address, genibus.DAILY_OBJECT))
+        daily = genibus.parse_daily(reply) if reply else None
+        if counters is None and daily is None:
+            return None
+        out: dict = {}
+        if counters is not None:
+            out.update(
+                total_starts=counters.total_starts,
+                total_running_hours=round(counters.total_running_seconds / 3600, 2),
+                powered_on_hours=round(counters.powered_on_seconds / 3600, 1),
+                raw_counters=counters.raw,
+            )
+        if daily is not None:
+            out.update(
+                starts_today=daily.starts_today,
+                running_minutes_today=round(daily.running_seconds_today / 60, 1),
+                starts_yesterday=daily.starts_yesterday,
+                running_minutes_yesterday=(
+                    None
+                    if daily.running_seconds_yesterday is None
+                    else round(daily.running_seconds_yesterday / 60, 1)
+                ),
+                pump_date=time.strftime("%Y-%m-%d", time.gmtime(daily.day_start)),
+            )
+        return out
+
     async def command(self, cmd_id: int) -> bool:
         reply = await self.request(genibus.command(self.address, cmd_id))
         return bool(reply and genibus.is_ack(reply, genibus.CLASS_COMMAND))
@@ -459,6 +493,7 @@ def discovery_configs(cfg: Config, info: dict[str, str]) -> dict[str, dict]:
             **state,
             **pump_available,
         ),
+        **usage_sensors(entity, base, pump_available),
         "binary_sensor/connected": entity(
             "connected",
             name="Bluetooth connected",
@@ -485,6 +520,59 @@ def discovery_configs(cfg: Config, info: dict[str, str]) -> dict[str, dict]:
             entity_category="diagnostic",
             state_topic=f"{base}/error",
             availability_topic=f"{base}/bridge",
+        ),
+    }
+
+
+def usage_sensors(entity, base: str, pump_available: dict) -> dict[str, dict]:
+    """Starts / running time sensors. The SCALA1 reports no flow, power or speed."""
+    stats = {"state_topic": f"{base}/stats", "state_class": "total_increasing"}
+
+    def usage(key: str, name: str, icon: str, unit: str | None = None, **extra) -> dict:
+        if unit:
+            extra.update(device_class="duration", unit_of_measurement=unit)
+        return entity(
+            key,
+            name=name,
+            icon=icon,
+            value_template=f"{{{{ value_json.{key} }}}}",
+            **stats,
+            **pump_available,
+            **extra,
+        )
+
+    day_attrs = "{{ {'yesterday': value_json.%s, 'pump_date': value_json.pump_date} | to_json }}"
+    return {
+        "sensor/total_starts": usage("total_starts", "Total starts", "mdi:counter"),
+        "sensor/total_running_hours": usage(
+            "total_running_hours",
+            "Total running time",
+            "mdi:timer-outline",
+            "h",
+            json_attributes_topic=f"{base}/stats",
+            json_attributes_template="{{ {'raw_counters': value_json.raw_counters} | to_json }}",
+        ),
+        "sensor/starts_today": usage(
+            "starts_today",
+            "Starts today",
+            "mdi:counter",
+            json_attributes_topic=f"{base}/stats",
+            json_attributes_template=day_attrs % "starts_yesterday",
+        ),
+        "sensor/running_minutes_today": usage(
+            "running_minutes_today",
+            "Running time today",
+            "mdi:timer-outline",
+            "min",
+            json_attributes_topic=f"{base}/stats",
+            json_attributes_template=day_attrs % "running_minutes_yesterday",
+        ),
+        "sensor/powered_on_hours": usage(
+            "powered_on_hours",
+            "Powered on time",
+            "mdi:power-plug-outline",
+            "h",
+            entity_category="diagnostic",
         ),
     }
 
@@ -575,10 +663,16 @@ async def run(cfg: Config) -> None:
                 mqtt.publish("link", "online")
                 mqtt.publish("error", "none")
                 backoff = 5.0
+                next_stats = 0.0
                 while not stop.is_set() and not pump.disconnected.is_set():
                     if await pump.request(genibus.keep_alive(pump.address)) is None:
                         _LOGGER.debug("No answer to keep-alive")
                     await publish_status()
+                    if loop.time() >= next_stats:
+                        next_stats = loop.time() + cfg.stats_interval
+                        stats = await pump.usage()
+                        if stats:
+                            mqtt.publish("stats", stats)
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(pump.disconnected.wait(), cfg.poll_interval)
                 _LOGGER.warning("Pump connection lost")

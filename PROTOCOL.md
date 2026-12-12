@@ -130,9 +130,9 @@ Responses come as notifications:
 
 | Command | Description | Observed Data |
 |---------|-------------|---------------|
-| `2707e7f80a035e00044cb9` | Read status | Various status bytes |
+| `2707e7f80a035e00044cb9` | Object 0x5E/0x0004 | One byte (`01`) |
 | `2707e7f80a035b00a412a3` | Read sensor data | Multi-packet response |
-| `2707e7f80a035d03e87c18` | Read detailed status | Large data packet |
+| `2707e7f80a035d03e87c18` | Daily history | See usage statistics below |
 
 ### Control Commands
 
@@ -148,6 +148,27 @@ Status reply to `2707e7f80a035b00a412a3`: `24 16 f8 e7 0a 12 00 01 a4 03 00 00 0
 - S1 `0x04` = disabled, S1 `0x40` = demand (pressure low / water drawn, stays set while disabled)
 - S2 `& 0x03`: `3` motor running, `2` running down, `0` stopped
 - Examples: `81 08` idle and enabled, `c1 0b` running, `c5 08` disabled with demand
+
+### Usage statistics (class 10, object 0x5D)
+
+Class 10 replies carry a 7 byte header `00 00|01 TT VV 00 00 LL` (`TT` = data type, `LL` =
+payload length), then the payload. Objects longer than one frame continue in the next sub ids.
+Decoded from three captures and checked against each other:
+
+| Request | Object | Payload |
+|---|---|---|
+| `2707e7f80a035d0001454c` | Lifetime counters (type `f8`) | 7 big-endian uint32: `[0]` total starts, `[2]` total running seconds, `[6]` powered-on seconds (ticks once a second). `[1]`/`[3]` equalled yesterday's starts and seconds in the one capture; `[4]` (731) and `[5]` (18) are unknown, possibly energy. `[0]` and `[2]` match the sum of the monthly history. |
+| `2707e7f80a035d03e87c18` | Daily history (type `a2`), pages `03e8`-`03ec` | uint32 midnight of today (pump clock), uint16 count (32), then 7 byte records: day index (0 = today), uint16 starts, uint32 running seconds |
+| `2707e7f80a035d05dca069` | Monthly history (type `a2`), pages `05dc`-`05df` | Same layout, 25 records, index 0 = this month |
+
+**No flow, power or speed.** The SCALA1 has no flow meter, and the Grundfos GO app never asks
+for any measured value except unit family/type/version. Object `0x5E/0x0004` (electrical data
+on the ALPHA HWR) returns a single byte on the SCALA1.
+
+Other objects the app reads: `0x58/0x0000` active alarms and `0x58/0x000B` active warnings
+(uint16 codes), `0x58/0x27D8`... the event log (one entry per sub id, with a Unix timestamp),
+`0x5E/0x0064` the pump clock (the app sets it on connect), `0x57/0x00C8`, `0x58/0x0072`,
+`0x58/0x0078` and `0xCA/0x0009` settings the app writes back.
 
 Older unknowns from the captures:
 
@@ -228,7 +249,7 @@ Observations:
 - [ ] Speed control commands
 - [ ] Pressure setpoint commands
 - [ ] Alarm/error codes
-- [ ] Sensor value parsing (pressure, flow, temperature)
+- [x] Usage statistics (starts, running time). The SCALA1 reports no pressure, flow or temperature to the app.
 
 ## Capturing More Data
 

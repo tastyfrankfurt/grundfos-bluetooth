@@ -14,9 +14,15 @@ What you get in Home Assistant, on a device called after `PUMP_NAME`:
 | Restart pump (button) | STOP, wait 3 s, START. Use it to reset the pump after an overrun |
 | Motor running (binary sensor) | The motor is running |
 | Water demand (binary sensor) | The pump sees water demand (a tap is open) |
+| Total starts, Total running time (sensors) | Lifetime counters kept by the pump (read once a minute) |
+| Starts today, Running time today (sensors) | Today's figures by the pump's clock; yesterday's are attributes |
+| Powered on time (diagnostic) | Hours the pump has had mains power |
 | Bluetooth connected (diagnostic) | Whether the bridge currently has the pump connected |
 | Bridge last error (diagnostic) | Why the last connection attempt failed, or `none` |
 | Status bits (diagnostic, disabled) | Raw status bytes, for debugging |
+
+There is no flow rate sensor: the SCALA1 has no flow meter, and neither the pump nor the
+Grundfos GO app reports flow, power or motor speed.
 
 ## 1. Prepare the Pi Zero
 

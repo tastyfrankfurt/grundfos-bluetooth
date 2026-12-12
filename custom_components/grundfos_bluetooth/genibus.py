@@ -244,3 +244,104 @@ def parse_status(frame: Frame) -> PumpStatus | None:
             raw=f"{s1:02x} {s2:02x}",
         )
     return None
+
+
+# --- Usage statistics (class 10 data objects 0x5D) --------------------------
+# Every class 10 reply payload starts with a 7 byte header:
+#   [00] [00/01] [type] [version] [00 00] [length]  then ``length`` bytes of data.
+# Objects longer than one frame continue in the next sub ids (one byte
+# header each); the first page is enough for what we read here.
+#
+# The SCALA1 has no flow sensor and the Grundfos GO app never asks it for
+# flow, power or speed, so there is nothing to read for those. What the app
+# does read (checked against three btsnoop captures):
+#
+# 0x5D/0x0001, lifetime counters, seven big-endian uint32:
+#   [0] total starts          (matches the sum of the monthly history)
+#   [1] ?  [2] total running seconds (matches the monthly history)
+#   [3] ?  [4] ?  [5] ?       ([1]/[3] equalled yesterday's starts/seconds
+#                              in the one capture; [4]/[5] are unknown)
+#   [6] powered-on seconds    (ticks once a second)
+# 0x5D/0x03E8, daily history: [uint32 midnight of today, pump clock]
+#   [uint16 record count = 32] then 7 byte records
+#   [day index (0 = today)] [uint16 starts] [uint32 running seconds].
+# 0x5D/0x05DC holds the same per month (index 0 = this month).
+DATA_HEADER_LEN = 7
+COUNTERS_OBJECT = bytes.fromhex("5d0001")
+DAILY_OBJECT = bytes.fromhex("5d03e8")
+# Third header byte of each reply; lets us skip a late reply to another request
+COUNTERS_TYPE = 0xF8
+DAILY_TYPE = 0xA2
+
+
+def data_object_request(dest: int, obj: bytes, src: int = DEFAULT_SOURCE_ADDRESS) -> bytes:
+    """GET request for a class 10 data object, ``obj`` = id + 16 bit sub id."""
+    return build_frame(dest, [Apdu(CLASS_DATA_OBJECT, OP_GET, obj)], src)
+
+
+def data_object_payload(frame: Frame, data_type: int) -> bytes | None:
+    """Payload of a class 10 reply of ``data_type``, after its 7 byte header."""
+    for apdu in frame.apdus:
+        data = apdu.data
+        if (
+            apdu.klass != CLASS_DATA_OBJECT
+            or apdu.op != 0
+            or len(data) <= DATA_HEADER_LEN
+            or data[2] != data_type
+        ):
+            continue
+        return data[DATA_HEADER_LEN:]
+    return None
+
+
+@dataclass
+class PumpCounters:
+    total_starts: int
+    total_running_seconds: int
+    powered_on_seconds: int
+    raw: list[int]
+
+
+def parse_counters(frame: Frame) -> PumpCounters | None:
+    payload = data_object_payload(frame, COUNTERS_TYPE)
+    if payload is None or len(payload) < 28:
+        return None
+    values = [int.from_bytes(payload[i : i + 4], "big") for i in range(0, 28, 4)]
+    return PumpCounters(
+        total_starts=values[0],
+        total_running_seconds=values[2],
+        powered_on_seconds=values[6],
+        raw=values,
+    )
+
+
+@dataclass
+class DailyUsage:
+    day_start: int  # Unix time of the pump's midnight for "today"
+    starts_today: int
+    running_seconds_today: int
+    starts_yesterday: int | None
+    running_seconds_yesterday: int | None
+
+
+def parse_daily(frame: Frame) -> DailyUsage | None:
+    payload = data_object_payload(frame, DAILY_TYPE)
+    if payload is None or len(payload) < 13:
+        return None
+    day_start = int.from_bytes(payload[0:4], "big")
+    days: dict[int, tuple[int, int]] = {}
+    pos = 6
+    while pos + 7 <= len(payload):
+        rec = payload[pos : pos + 7]
+        days[rec[0]] = (int.from_bytes(rec[1:3], "big"), int.from_bytes(rec[3:7], "big"))
+        pos += 7
+    if 0 not in days:
+        return None
+    yesterday = days.get(1)
+    return DailyUsage(
+        day_start=day_start,
+        starts_today=days[0][0],
+        running_seconds_today=days[0][1],
+        starts_yesterday=yesterday[0] if yesterday else None,
+        running_seconds_yesterday=yesterday[1] if yesterday else None,
+    )

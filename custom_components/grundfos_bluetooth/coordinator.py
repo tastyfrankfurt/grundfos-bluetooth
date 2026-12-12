@@ -73,6 +73,7 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise UpdateFailed("Pump stopped answering")
 
         await self.device.read_pump_status()
+        await self.device.read_usage()
         return self.device.get_data()
 
     def adopt_device(self, device: GrundfosDevice) -> None:
