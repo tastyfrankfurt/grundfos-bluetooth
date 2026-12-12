@@ -151,6 +151,9 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.info("Connecting to pump %s", self.device_address)
         if not await self.device.connect(pair=self._connect_failures >= 2):
             self._connect_failures += 1
+            # A link BlueZ still holds (e.g. right after a reload) makes the
+            # pump refuse us; free it so the next retry can connect.
+            await self._close_stale()
             if self._connect_failures >= 2:
                 self._ask_for_connect_button()
             raise UpdateFailed("Pump refused the connection. Press Connect on the pump.")
@@ -172,10 +175,7 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Home Assistant would never see it again. Disconnect it and wait for
         the pump to advertise.
         """
-        try:
-            await close_stale_connections_by_address(self.device_address)
-        except Exception as ex:  # noqa: BLE001
-            _LOGGER.debug("Could not check for a stale connection: %s", ex)
+        if not await self._close_stale():
             return None
         try:
             info = await bluetooth.async_process_advertisements(
@@ -190,6 +190,15 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.info("Pump %s is advertising again", self.device_address)
         return info.device
 
+    async def _close_stale(self) -> bool:
+        """Ask BlueZ to drop any connection to the pump; False if that failed."""
+        try:
+            await close_stale_connections_by_address(self.device_address)
+        except Exception as ex:  # noqa: BLE001
+            _LOGGER.debug("Could not check for a stale connection: %s", ex)
+            return False
+        return True
+
     async def async_shutdown(self) -> None:
         """Shutdown the coordinator."""
         if self._keep_alive_task:
@@ -202,5 +211,8 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.warning("Error disconnecting device during shutdown: %s", ex)
             finally:
                 self.device = None
+        # Make sure BlueZ really let go, or the pump (one connection only)
+        # stays invisible until Home Assistant restarts.
+        await self._close_stale()
         self._ble_device = None
         await super().async_shutdown()
