@@ -1,0 +1,13 @@
+# SCA: Dependabot keeps the pinned GitHub Actions current. Python
+# dependencies come from Home Assistant itself (the integration's manifest
+# has no requirements), so they are covered by the pip-audit job in
+# .github/workflows/security.yaml instead of version-bump PRs.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
