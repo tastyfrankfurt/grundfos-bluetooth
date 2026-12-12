@@ -18,10 +18,31 @@ from . import genibus
 _LOGGER = logging.getLogger(__name__)
 
 GENI_CHAR_UUID = "859cffd1-036e-432a-aa28-1a0085b87ba9"
+GRUNDFOS_SERVICE_UUID = "0000fe5d-0000-1000-8000-00805f9b34fb"
 
-# The app waits 15 s for the pump to start pairing. On reconnects the pump
-# re-encrypts with the stored key straight away.
-BOND_WAIT = 15
+# The pump's 0xFE5D advert service data looks like 03 01 00 39 01 00 11 XX b0 75.
+# XX has bit 0x10 set only while the pump accepts a new bond: for under about
+# 10 seconds after Connect is pressed on its panel. Outside that window the
+# pump refuses pairing (AuthenticationFailed) or hangs up on unbonded links.
+PAIRING_STATE_INDEX = 7
+PAIRING_FLAG = 0x10
+
+
+def in_pairing_mode(service_data: dict[str, bytes] | None) -> bool | None:
+    """Return True while the advert says the pump accepts a new bond.
+
+    Returns None when the advert has no Grundfos service data to judge by.
+    """
+    data = (service_data or {}).get(GRUNDFOS_SERVICE_UUID)
+    if data is None or len(data) <= PAIRING_STATE_INDEX:
+        return None
+    return bool(data[PAIRING_STATE_INDEX] & PAIRING_FLAG)
+
+
+# After a first-time Pair() the bond is normally already in place; this only
+# covers BlueZ reporting it a little late. On reconnects the pump re-encrypts
+# with the stored key straight away.
+BOND_WAIT = 10
 RECONNECT_BOND_WAIT = 5
 
 
@@ -55,10 +76,11 @@ class GrundfosDevice:
     async def connect(self, pair: bool = False) -> bool:
         """Connect to the device.
 
-        ``pair=True`` allows the longer wait for a first-time bond. The SCALA1
-        only offers a new bond while its Connect button LED is flashing; once
-        bonded, later connections need no button press (BlueZ re-encrypts the
-        link with the stored key).
+        ``pair=True`` connects with BlueZ's Pair() (like ``bluetoothctl pair``)
+        when there is no bond yet. Call it only while the pump's advert shows
+        it is in pairing mode (see ``in_pairing_mode``); that window lasts
+        under about 10 seconds. Once bonded, later connections need no button
+        press (BlueZ re-encrypts the link with the stored key).
         """
         self.last_error = "connect"
         try:
@@ -72,7 +94,9 @@ class GrundfosDevice:
                 self.ble_device,
                 self.ble_device.address,
                 disconnected_callback=self._disconnected_callback,
-                max_attempts=3,  # Reduce from default 10 to avoid slot exhaustion
+                # Fewer attempts when pairing: the pump's window is short.
+                max_attempts=2 if pair else 3,
+                pair=pair,
                 use_services_cache=False,  # Disable cache to avoid stale characteristic issues
                 ble_device_callback=lambda: self.ble_device,
             )
@@ -83,10 +107,9 @@ class GrundfosDevice:
             # and accessible via self.client.services property
             _LOGGER.debug("GATT services are available via client.services property")
 
-            # Like the Grundfos GO app: never start the bond ourselves. The pump
-            # sends an SMP Security Request once connected (and, if not yet
-            # bonded, only while its Connect LED flashes). Any GATT write before
-            # the link is encrypted makes the pump hang up, so wait for it.
+            # Any GATT write before the link is encrypted makes the pump hang
+            # up, so make sure BlueZ reports the bond first. With pair=True
+            # Pair() has normally done this already.
             self.last_error = "pair"
             bonded = await self._wait_for_bond(BOND_WAIT if pair else RECONNECT_BOND_WAIT)
             if bonded is False:

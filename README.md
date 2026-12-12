@@ -42,9 +42,11 @@ instead of this integration.
 2. Click "+ Add Integration"
 3. Search for "Grundfos Bluetooth"
 4. Select your pump from the discovered devices or enter the Bluetooth address manually
-5. **Pair once:** close the Grundfos GO app, press the **Connect** button on the pump's
-   control panel, and press Submit while the blue LED is flashing. Home Assistant bonds
-   with the pump and remembers it, so this only has to be done once.
+5. **Pair once:** close the Grundfos GO app, press **Submit**, then press the **Connect**
+   button on the pump's control panel within 60 seconds. The pump only accepts a new bond
+   for under 10 seconds after Connect is pressed; Home Assistant watches the pump's advert
+   for that window and pairs straight away. It remembers the pump, so this is done once.
+   (A pump already paired with `bluetoothctl pair` is picked up without the button.)
 
 ## Supported Devices
 
