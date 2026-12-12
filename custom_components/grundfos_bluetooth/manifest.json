@@ -12,7 +12,8 @@
     }
   ],
   "categories": [
-    "garden_plants"
+    "garden_plants",
+    "water"
   ],
   "codeowners": [
     "@tastyfrankfurt"
