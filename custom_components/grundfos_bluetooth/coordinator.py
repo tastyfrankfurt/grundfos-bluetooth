@@ -78,6 +78,7 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self.device.read_pump_status()
         await self.device.read_usage()
         await self.device.read_max_runtime()
+        await self.device.read_alarms()
         return self.device.get_data()
 
     def schedule_confirm_refresh(self) -> None:

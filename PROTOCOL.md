@@ -180,9 +180,26 @@ continuously for longer than the limit. Captured while the owner changed it in t
 Replies can lag: the integration and bridge wait up to 5 s for the ACK and read the value back
 5 s after a change to confirm it. The range the pump accepts is not known (HA offers 1-240 min).
 
-Other objects the app reads: `0x58/0x0000` active alarms and `0x58/0x000B` active warnings
-(uint16 codes), `0x58/0x27D8`... the event log (one entry per sub id, with a Unix timestamp),
-`0x5E/0x0064` the pump clock (the app sets it on connect), `0x58/0x0072`,
+### Alarms, warnings and reset
+
+| Frame | Meaning |
+|---|---|
+| `2707e7f80a03580000be9d` | Active alarms (0x58/0x0000). Reply type `e9`, payload big-endian uint16 codes, 0 = empty. `0000` = none |
+| `2707e7f80a0358000b0ff6` | Active warnings (0x58/0x000B), same layout |
+| `2705e7f8038102a503` | Reset alarm (class 3, command 2). Standard GENIBus, not yet confirmed on a SCALA1: expect `03 00` (OK) or `03 81 02` (unknown command) |
+
+The event log (0x58/0x27D8 to 0x58/0x27FF, one entry per sub id, type `f4`) holds 11 byte entries
+`[uint16 sequence] [uint16 code] [00 00] [01 raised / 02 cleared] [uint32 Unix time]`. On this
+pump it shows code 57 (dry running) and code 245 (maximum runtime exceeded).
+
+Code names (from the forum ESPHome controller, which took them from the ALPHA HWR project): 4 max
+restarts, 21 too many starts per hour, 32 over voltage, 35 air in pump head, 40 low supply
+voltage, 48 motor overload, 49 motor over current, 51 motor blocked, 57 dry running, 58 low flow,
+59 no flow, 63/114 frost protection, 64-67/69 over temperature, 72/73 internal fault, 89/168
+pressure sensor fault, 169 flow sensor fault, 206 water shortage, 207 water leakage, 210
+overpressure, 215 pipe filling time out, 245 maximum runtime exceeded, 247 power on notice.
+
+Other objects the app reads: `0x5E/0x0064` the pump clock (the app sets it on connect), `0x58/0x0072`,
 `0x58/0x0078` and `0xCA/0x0009` settings the app writes back.
 
 Older unknowns from the captures:

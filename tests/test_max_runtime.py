@@ -55,3 +55,24 @@ async def test_lost_ack_and_unchanged_value_fails() -> None:
     dev, _ = _device(lambda f, n: None if f.startswith("2710") else ON20)
     with patch("asyncio.sleep", AsyncMock()):
         assert await dev.set_max_runtime(minutes=19) is False
+
+
+NO_ALARM = "240df8e70a090000e9010000020000ca1a"
+
+
+async def test_read_alarms_none_active() -> None:
+    dev, sent = _device(lambda f, n: NO_ALARM)
+    await dev.read_alarms()
+    assert sent == ["2707e7f80a03580000be9d", "2707e7f80a0358000b0ff6"]
+    assert dev.get_data()["alarm_codes"] == []
+    assert dev.get_data()["warning_codes"] == []
+
+
+async def test_reset_alarm_outcomes() -> None:
+    ack = "2404f8e70300" + genibus.crc16(bytes.fromhex("04f8e70300")).to_bytes(2, "big").hex()
+    body = bytes.fromhex("05f8e7038102")
+    reject = "24" + body.hex() + genibus.crc16(body).to_bytes(2, "big").hex()
+    for reply, expected in ((ack, True), (reject, False), (None, None)):
+        dev, sent = _device(lambda f, n, r=reply: r)
+        assert await dev.reset_alarm() is expected
+        assert sent == ["2705e7f8038102a503"]

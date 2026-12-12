@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 _LOGGER = logging.getLogger("grundfos_bridge")
 
@@ -94,6 +94,7 @@ class Config:
         self.discovery_prefix = env("DISCOVERY_PREFIX", "homeassistant").rstrip("/")
         self.poll_interval = float(env("POLL_INTERVAL", "3"))
         self.stats_interval = float(env("STATS_INTERVAL", "60"))
+        self.alarm_interval = float(env("ALARM_INTERVAL", "15"))
 
 
 # --- BlueZ helpers (D-Bus) ---------------------------------------------------
@@ -394,6 +395,28 @@ class Pump:
             return None
         return genibus.MaxRuntime(enabled=enabled, seconds=seconds)
 
+    async def alarms(self) -> dict | None:
+        """Active alarm and warning codes, with names."""
+        out: dict = {}
+        for key, obj in (("alarm", genibus.ALARMS_OBJECT), ("warning", genibus.WARNINGS_OBJECT)):
+            reply = await self.request(genibus.data_object_request(self.address, obj))
+            codes = genibus.parse_alarm_codes(reply) if reply else None
+            if codes is None:
+                return None
+            out[key] = ", ".join(genibus.alarm_name(c) for c in codes) if codes else "None"
+            out[f"{key}_codes"] = codes
+        out["active"] = on_off(bool(out["alarm_codes"]))
+        return out
+
+    async def reset_alarm(self) -> bool | None:
+        """True if ACKed, False if rejected, None if no reply came in time."""
+        reply = await self.request(
+            genibus.command(self.address, genibus.CMD_RESET_ALARM), timeout=SET_TIMEOUT
+        )
+        if reply is None:
+            return None
+        return genibus.is_ack(reply, genibus.CLASS_COMMAND)
+
     async def command(self, cmd_id: int) -> bool:
         reply = await self.request(genibus.command(self.address, cmd_id))
         return bool(reply and genibus.is_ack(reply, genibus.CLASS_COMMAND))
@@ -552,6 +575,42 @@ def discovery_configs(cfg: Config, info: dict[str, str]) -> dict[str, dict]:
             value_template="{{ value_json.minutes }}",
             **pump_available,
         ),
+        "sensor/alarm": entity(
+            "alarm",
+            name="Alarm",
+            icon="mdi:alarm-light",
+            state_topic=f"{base}/alarms",
+            value_template="{{ value_json.alarm }}",
+            json_attributes_topic=f"{base}/alarms",
+            json_attributes_template="{{ {'codes': value_json.alarm_codes} | to_json }}",
+            **pump_available,
+        ),
+        "sensor/warning": entity(
+            "warning",
+            name="Warning",
+            icon="mdi:alert-outline",
+            state_topic=f"{base}/alarms",
+            value_template="{{ value_json.warning }}",
+            json_attributes_topic=f"{base}/alarms",
+            json_attributes_template="{{ {'codes': value_json.warning_codes} | to_json }}",
+            **pump_available,
+        ),
+        "binary_sensor/alarm_active": entity(
+            "alarm_active",
+            name="Alarm active",
+            device_class="problem",
+            state_topic=f"{base}/alarms",
+            value_template="{{ value_json.active }}",
+            **pump_available,
+        ),
+        "button/reset_alarm": entity(
+            "reset_alarm",
+            name="Reset alarm",
+            icon="mdi:alarm-light-off-outline",
+            command_topic=f"{base}/reset_alarm/set",
+            payload_press="PRESS",
+            **pump_available,
+        ),
         **usage_sensors(entity, base, pump_available),
         "binary_sensor/connected": entity(
             "connected",
@@ -699,6 +758,15 @@ async def run(cfg: Config) -> None:
                         _LOGGER.warning("No acknowledge for maximum runtime %s", payload)
                     # Replies can lag the write: read it back shortly to confirm.
                     schedule_confirm()
+                elif name == "reset_alarm":
+                    result = await pump.reset_alarm()
+                    _LOGGER.info(
+                        "Alarm reset: %s",
+                        {True: "acknowledged", False: "rejected", None: "no reply"}[result],
+                    )
+                    await refresh_alarms()
+                    # The alarm list can lag the reset: read again shortly.
+                    schedule_confirm()
                 elif name == "restart":
                     _LOGGER.info("Restarting pump (stop, then start)")
                     await pump.command(genibus.CMD_STOP)
@@ -714,6 +782,11 @@ async def run(cfg: Config) -> None:
             {"enabled": on_off(setting.enabled), "minutes": round(setting.seconds / 60, 1)},
         )
 
+    async def refresh_alarms() -> None:
+        alarms = await pump.alarms()
+        if alarms is not None:
+            mqtt.publish("alarms", alarms)
+
     async def refresh_max_runtime() -> None:
         setting = await pump.max_runtime()
         if setting is not None:
@@ -728,6 +801,7 @@ async def run(cfg: Config) -> None:
             await asyncio.sleep(CONFIRM_DELAY)
             if pump.address is not None:
                 await refresh_max_runtime()
+                await refresh_alarms()
                 await publish_status()
 
         if confirm_task and not confirm_task.done():
@@ -761,7 +835,7 @@ async def run(cfg: Config) -> None:
                 mqtt.publish("link", "online")
                 mqtt.publish("error", "none")
                 backoff = 5.0
-                next_stats = 0.0
+                next_stats = next_alarms = 0.0
                 while not stop.is_set() and not pump.disconnected.is_set():
                     if await pump.request(genibus.keep_alive(pump.address)) is None:
                         _LOGGER.debug("No answer to keep-alive")
@@ -772,6 +846,9 @@ async def run(cfg: Config) -> None:
                         if stats:
                             mqtt.publish("stats", stats)
                         await refresh_max_runtime()
+                    if loop.time() >= next_alarms:
+                        next_alarms = loop.time() + cfg.alarm_interval
+                        await refresh_alarms()
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(pump.disconnected.wait(), cfg.poll_interval)
                 _LOGGER.warning("Pump connection lost")

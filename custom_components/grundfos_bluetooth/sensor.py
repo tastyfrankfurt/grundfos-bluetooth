@@ -21,6 +21,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import GrundfosDataUpdateCoordinator
+from .genibus import alarm_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ async def async_setup_entry(
         GrundfosSerialSensor(coordinator, entry),
         GrundfosFirmwareSensor(coordinator, entry),
         *(GrundfosUsageSensor(coordinator, entry, spec) for spec in USAGE_SENSORS),
+        GrundfosAlarmSensor(coordinator, entry, "alarm_codes", "Alarm", "mdi:alarm-light"),
+        GrundfosAlarmSensor(coordinator, entry, "warning_codes", "Warning", "mdi:alert-outline"),
     ]
 
     async_add_entities(sensors)
@@ -237,3 +240,34 @@ def _pump_day(data: dict[str, Any]) -> dict[str, Any]:
     if start is None:
         return {}
     return {"pump_date": datetime.fromtimestamp(start, timezone.utc).date().isoformat()}
+
+
+class GrundfosAlarmSensor(GrundfosBaseSensor):
+    """The pump's active alarm (or warning) by name, or "None"."""
+
+    def __init__(
+        self,
+        coordinator: GrundfosDataUpdateCoordinator,
+        entry: ConfigEntry,
+        key: str,
+        name: str,
+        icon: str,
+    ) -> None:
+        super().__init__(coordinator, entry, key.removesuffix("_codes"), name)
+        self._key = key
+        self._attr_icon = icon
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.data.get(self._key) is not None
+
+    @property
+    def native_value(self) -> str | None:
+        codes = self.coordinator.data.get(self._key)
+        if codes is None:
+            return None
+        return ", ".join(alarm_name(c) for c in codes) if codes else "None"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"codes": self.coordinator.data.get(self._key) or []}
