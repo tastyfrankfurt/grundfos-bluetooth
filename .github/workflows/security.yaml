@@ -63,11 +63,11 @@ jobs:
   # SCA: pip-audit against the environment CI actually builds (Home Assistant
   # plus the test harness). The integration itself ships no Python
   # requirements, and Home Assistant users get these packages from their HA
-  # install, so this is advisory: it lists known CVEs in the job summary
-  # without failing the run.
+  # install, so this is advisory: known CVEs are listed in the job summary and
+  # raised as a warning annotation, but the check stays green. It goes red
+  # only if pip-audit itself errors.
   pip-audit:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -80,11 +80,19 @@ jobs:
           pip install $(jq -r '.requirements[]' "$components/bluetooth/manifest.json" "$components/usb/manifest.json")
       - name: Audit installed packages
         run: |
-          set -o pipefail
+          status=0
+          pip-audit --skip-editable --desc off -f markdown -o audit.md || status=$?
           {
             echo "## pip-audit"
             echo
             echo "Known vulnerabilities in the CI test environment (Home Assistant and its dependencies)."
             echo
-            pip-audit --skip-editable --desc off -f markdown
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+            cat audit.md 2>/dev/null
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            if [ -s audit.md ]; then
+              echo "::warning title=pip-audit::Known vulnerabilities in Home Assistant's dependencies; see the job summary."
+            else
+              exit "$status"
+            fi
+          fi
