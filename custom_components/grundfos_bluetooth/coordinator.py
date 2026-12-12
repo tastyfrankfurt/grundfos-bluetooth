@@ -8,6 +8,7 @@ from datetime import timedelta
 from typing import Any
 
 from bleak.backends.device import BLEDevice
+from bleak_retry_connector import close_stale_connections_by_address
 from homeassistant.components import bluetooth, persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
@@ -23,6 +24,9 @@ from .const import (
 from .grundfos_device import GrundfosDevice
 
 _LOGGER = logging.getLogger(__name__)
+
+# After freeing a stale connection, how long to wait for the pump to advertise.
+READVERTISE_WAIT = 20
 
 
 class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -129,10 +133,11 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Connect and do the GENIBus handshake."""
         self._ble_device = bluetooth.async_ble_device_from_address(
             self.hass, self.device_address, connectable=True
-        )
+        ) or await self._free_stale_connection()
         if not self._ble_device:
             raise UpdateFailed(
-                f"Pump {self.device_address} is not visible. Press Connect on the pump."
+                f"Pump {self.device_address} is not visible. Check it is powered and "
+                "in range, and that the Grundfos GO app is closed."
             )
 
         if not self.device:
@@ -155,6 +160,32 @@ class GrundfosDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._device_info_read = True
 
         self._start_keep_alive()
+
+    async def _free_stale_connection(self) -> BLEDevice | None:
+        """Drop a connection BlueZ kept open from before a restart.
+
+        BlueZ does not disconnect a device when Home Assistant restarts, and
+        the pump stops advertising while connected (one connection only), so
+        Home Assistant would never see it again. Disconnect it and wait for
+        the pump to advertise.
+        """
+        try:
+            await close_stale_connections_by_address(self.device_address)
+        except Exception as ex:  # noqa: BLE001
+            _LOGGER.debug("Could not check for a stale connection: %s", ex)
+            return None
+        try:
+            info = await bluetooth.async_process_advertisements(
+                self.hass,
+                lambda _info: True,
+                {"address": self.device_address, "connectable": True},
+                bluetooth.BluetoothScanningMode.ACTIVE,
+                READVERTISE_WAIT,
+            )
+        except TimeoutError:
+            return None
+        _LOGGER.info("Pump %s is advertising again", self.device_address)
+        return info.device
 
     async def async_shutdown(self) -> None:
         """Shutdown the coordinator."""
