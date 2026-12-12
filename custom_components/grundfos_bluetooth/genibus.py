@@ -404,7 +404,7 @@ def is_data_object_ack(frame: Frame) -> bool:
 ALARMS_OBJECT = bytes.fromhex("580000")
 WARNINGS_OBJECT = bytes.fromhex("58000b")
 ALARMS_TYPE = 0xE9
-CMD_RESET_ALARM = 2  # standard GENIBus command; not yet confirmed on a SCALA1
+CMD_RESET_ALARM = 2  # confirmed: clears a maximum runtime (245) alarm on a SCALA1
 
 ALARM_NAMES: dict[int, str] = {
     4: "Max number of restarts",
