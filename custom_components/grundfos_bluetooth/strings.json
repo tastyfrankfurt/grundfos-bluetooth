@@ -18,15 +18,16 @@
       },
       "pair": {
         "title": "Pair with the pump",
-        "description": "One-time pairing. Close the Grundfos GO app, then press the **Connect** button on the pump's control panel. While the blue LED above it is flashing, press Submit. After this, Home Assistant reconnects on its own.\n\nPump: {address}"
+        "description": "One-time pairing. Close the Grundfos GO app (or turn off your phone's Bluetooth). Press **Submit**, then press the **Connect** button on the pump's control panel within 60 seconds. Home Assistant watches for the pump's short pairing window (under 10 seconds) and pairs straight away. After this, Home Assistant reconnects on its own.\n\nPump: {address}"
       }
     },
     "error": {
       "cannot_connect": "Could not open a Bluetooth connection to the pump. Close the Grundfos GO app (or turn off your phone's Bluetooth), make sure the pump is in range of the Raspberry Pi, and try again.",
       "unknown": "Unexpected error occurred",
-      "pair_failed": "The pump did not start pairing within 15 seconds, or it hung up. Close the Grundfos GO app, press Connect on the pump so the blue LED flashes, then press Submit straight away.",
+      "pair_failed": "The pump was in pairing mode but pairing did not complete. Close the Grundfos GO app, press Submit, then press Connect on the pump again.",
       "not_found": "Home Assistant did not hear the pump for 30 seconds. Close the Grundfos GO app (or turn off your phone's Bluetooth), press Connect on the pump, check it is within range of the Raspberry Pi, then press Submit again.",
-      "handshake_failed": "Connected, but the pump did not answer. It most likely refused encryption because it is not paired yet. Press Connect on the pump so the blue LED flashes, then press Submit again within a few seconds."
+      "handshake_failed": "Paired, but the pump did not answer. Close the Grundfos GO app, press Submit, then press Connect on the pump again.",
+      "no_pairing_mode": "The pump did not enter pairing mode within 60 seconds and is not paired with this Home Assistant yet. Press Submit, then press Connect on the pump's panel. If it still fails, move the pump and the Bluetooth adapter closer for the pairing step."
     },
     "abort": {
       "already_configured": "Device is already configured",

@@ -19,12 +19,12 @@ from .const import (
     DOMAIN,
     PENDING_DEVICES,
 )
-from .grundfos_device import GrundfosDevice
+from .grundfos_device import GRUNDFOS_SERVICE_UUID, GrundfosDevice, in_pairing_mode
 
 _LOGGER = logging.getLogger(__name__)
 
-GRUNDFOS_SERVICE_UUID = "0000fe5d-0000-1000-8000-00805f9b34fb"
 DISCOVERY_WAIT = 30  # seconds to wait for the pump to advertise during pairing
+PAIRING_MODE_WAIT = 60  # seconds for the user to press Connect after Submit
 
 
 class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -107,32 +107,47 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_pair(self, user_input: dict[str, Any] | None = None) -> FlowResult:
-        """Ask the user to press Connect on the pump, then bond and handshake.
+        """Wait for the pump to enter pairing mode, then bond and handshake.
 
-        The SCALA1 only accepts a new Bluetooth bond while its Connect button
-        LED is flashing. This is a one-time step: once bonded, the integration
-        can reconnect at any time.
+        The SCALA1 only accepts a new Bluetooth bond for under about 10
+        seconds after Connect is pressed on its panel, and its advert says
+        when (see ``in_pairing_mode``). So after Submit we watch the adverts
+        and pair the moment the flag appears. This is a one-time step: once
+        bonded, the integration can reconnect at any time.
         """
         errors: dict[str, str] = {}
         address = self.unique_id
 
         if user_input is not None:
-            ble_device = await self._async_wait_for_device(address)
+            ble_device = await self._async_wait_for_pairing_mode(address)
+            pair = ble_device is not None
+            if ble_device is None:
+                # No pairing flag seen. The pump may already be bonded with
+                # this Home Assistant (e.g. paired with bluetoothctl), so try
+                # a plain connection before giving up.
+                ble_device = await self._async_wait_for_device(address)
             if ble_device is None:
                 errors["base"] = "not_found"
             else:
                 device = GrundfosDevice(ble_device)
                 try:
-                    connected = await device.connect(pair=True)
+                    connected = await device.connect(pair=pair)
                 except Exception:  # noqa: BLE001
                     _LOGGER.exception("Unexpected error pairing with %s", address)
                     connected = False
                 if not connected:
-                    errors["base"] = {
-                        "connect": "cannot_connect",
-                        "handshake": "handshake_failed",
-                    }.get(device.last_error or "", "pair_failed")
-                    _LOGGER.warning("Pairing flow failed at step: %s", device.last_error)
+                    if not pair:
+                        errors["base"] = "no_pairing_mode"
+                    else:
+                        errors["base"] = {
+                            "connect": "cannot_connect",
+                            "handshake": "handshake_failed",
+                        }.get(device.last_error or "", "pair_failed")
+                    _LOGGER.warning(
+                        "Pairing flow failed at step: %s (pairing mode seen: %s)",
+                        device.last_error,
+                        pair,
+                    )
                 else:
                     try:
                         await device.read_device_info()
@@ -151,6 +166,30 @@ class GrundfosConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders={"address": address or ""},
             errors=errors,
         )
+
+    async def _async_wait_for_pairing_mode(self, address: str) -> Any:
+        """Return the pump's BLEDevice once its advert shows pairing mode.
+
+        Returns None if the flag does not appear within PAIRING_MODE_WAIT.
+        """
+        _LOGGER.info(
+            "Waiting up to %ss for %s to enter pairing mode (press Connect on the pump)",
+            PAIRING_MODE_WAIT,
+            address,
+        )
+        try:
+            info = await bluetooth.async_process_advertisements(
+                self.hass,
+                lambda info: in_pairing_mode(info.service_data) is True,
+                {"address": address, "connectable": True},
+                bluetooth.BluetoothScanningMode.ACTIVE,
+                PAIRING_MODE_WAIT,
+            )
+        except TimeoutError:
+            _LOGGER.info("%s did not enter pairing mode", address)
+            return None
+        _LOGGER.info("%s is in pairing mode; pairing now", address)
+        return info.device
 
     async def _async_wait_for_device(self, address: str) -> Any:
         """Return the pump's BLEDevice, waiting a while for it to advertise.

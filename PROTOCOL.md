@@ -7,6 +7,11 @@ This document describes the Bluetooth Low Energy protocol used by Grundfos SCALA
 - The pump drops unencrypted connections about 1-2 s after the first write. A **Bluetooth bond** is
   required. The pump only accepts a new bond while the blue **Connect** button LED is flashing. Once
   bonded, reconnects encrypt automatically and need no button press.
+- **The advert shows the pairing window.** The 0xFE5D service data is
+  `03 01 00 39 01 00 11 XX b0 75`. `XX` = `0x10` while the pump accepts a new bond (under about
+  10 s after pressing Connect), `0x00` otherwise (`0x08` was also seen briefly; bonds were still
+  refused then). Pairing outside the window fails at once with BlueZ `AuthenticationFailed`.
+  `bluetoothctl pair <addr>` while `XX` = `0x10` bonds (Just Works, no PIN).
 - Bonding works from a local BlueZ adapter (`BleakClient.pair()`). Through an ESPHome Bluetooth
   proxy `pair()` is refused (error 82). An ESP32 must request encryption itself on connect instead.
 - After connecting, the app sends a GENIBus broadcast connect request
