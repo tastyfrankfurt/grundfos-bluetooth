@@ -19,6 +19,7 @@ from .coordinator import GrundfosDataUpdateCoordinator
 BINARY_SENSORS = (
     ("running", "Motor running", BinarySensorDeviceClass.RUNNING, "mdi:pump"),
     ("demand", "Water demand", None, "mdi:water-alert"),
+    ("alarm_codes", "Alarm active", BinarySensorDeviceClass.PROBLEM, "mdi:alarm-light"),
 )
 
 
@@ -56,4 +57,7 @@ class GrundfosBinarySensor(CoordinatorEntity[GrundfosDataUpdateCoordinator], Bin
     def is_on(self) -> bool | None:
         if not self.coordinator.data:
             return None
-        return self.coordinator.data.get(self._key)
+        value = self.coordinator.data.get(self._key)
+        if isinstance(value, list):  # alarm codes: on while any is active
+            return bool(value)
+        return value

@@ -179,3 +179,45 @@ def test_max_runtime_from_capture():
 def test_data_object_ack():
     assert genibus.is_data_object_ack(_frame("2405f8e70a0100aea2"))
     assert not genibus.is_data_object_ack(_frame("240ef8e70a0a0001b9010000030104b0ed0a"))
+
+
+def test_alarm_requests_match_app():
+    assert (
+        genibus.data_object_request(0xE7, genibus.ALARMS_OBJECT).hex() == "2707e7f80a03580000be9d"
+    )
+    assert (
+        genibus.data_object_request(0xE7, genibus.WARNINGS_OBJECT).hex() == "2707e7f80a0358000b0ff6"
+    )
+    assert genibus.command(0xE7, genibus.CMD_RESET_ALARM).hex() == "2705e7f8038102a503"
+
+
+def test_no_alarms_from_capture():
+    assert genibus.parse_alarm_codes(_frame("240df8e70a090000e9010000020000ca1a")) == []
+    assert genibus.parse_alarm_codes(_frame(COUNTERS_REPLY)) is None
+
+
+def _alarm_reply(payload: bytes) -> str:
+    data = bytes([0, 0, 0xE9, 1, 0, 0, len(payload)]) + payload
+    body = bytes([0xF8, 0xE7, 0x0A, len(data)]) + data
+    head = bytes([len(body)]) + body
+    return (b"\x24" + head + genibus.crc16(head).to_bytes(2, "big")).hex()
+
+
+def test_alarm_codes_and_names():
+    codes = genibus.parse_alarm_codes(_frame(_alarm_reply(bytes.fromhex("00f5003900000000"))))
+    assert codes == [245, 57]
+    assert [genibus.alarm_name(c) for c in codes] == ["Maximum runtime exceeded", "Dry running"]
+    assert genibus.alarm_name(999) == "Code 999"
+
+
+def test_reset_ack_and_reject():
+    assert genibus.is_ack(
+        _frame(
+            "2404f8e70300" + genibus.crc16(bytes.fromhex("04f8e70300")).to_bytes(2, "big").hex()
+        ),
+        3,
+    )
+    reject = bytes.fromhex("05f8e7038107")
+    assert not genibus.is_ack(
+        _frame("24" + reject.hex() + genibus.crc16(reject).to_bytes(2, "big").hex()), 3
+    )

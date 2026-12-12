@@ -393,3 +393,60 @@ def is_data_object_ack(frame: Frame) -> bool:
     return any(
         a.klass == CLASS_DATA_OBJECT and a.op == 0 and a.data == b"\x00" for a in frame.apdus
     )
+
+
+# --- Alarms and warnings (class 10 data object 0x58) -----------------------
+# 0x58/0x0000 active alarms, 0x58/0x000B active warnings. Reply type e9,
+# payload = big-endian uint16 codes, 0 = empty slot. In the captures both
+# were "00 00" (nothing active). The pump's event log (0x58/0x27D8..0x27FF)
+# shows codes 57 and 245 on this SCALA1, which fits the names below. Names
+# are from the forum ESPHome controller (from the ALPHA HWR project).
+ALARMS_OBJECT = bytes.fromhex("580000")
+WARNINGS_OBJECT = bytes.fromhex("58000b")
+ALARMS_TYPE = 0xE9
+CMD_RESET_ALARM = 2  # standard GENIBus command; not yet confirmed on a SCALA1
+
+ALARM_NAMES: dict[int, str] = {
+    4: "Max number of restarts",
+    21: "Too many starts per hour",
+    32: "Over voltage",
+    35: "Air in pump head",
+    40: "Low supply voltage",
+    48: "Motor overload",
+    49: "Motor over current",
+    51: "Motor blocked",
+    57: "Dry running",
+    58: "Low flow",
+    59: "No flow",
+    63: "Frost protection",
+    64: "Over temperature",
+    65: "Over temperature",
+    66: "Over temperature",
+    67: "Over temperature",
+    69: "Over temperature",
+    72: "Internal fault",
+    73: "Internal fault",
+    89: "Pressure sensor fault",
+    114: "Frost protection",
+    168: "Pressure sensor fault",
+    169: "Flow sensor fault",
+    206: "Water shortage",
+    207: "Water leakage",
+    210: "Overpressure",
+    215: "Pipe filling time out",
+    245: "Maximum runtime exceeded",
+    247: "Power on notice",
+}
+
+
+def alarm_name(code: int) -> str:
+    return ALARM_NAMES.get(code, f"Code {code}")
+
+
+def parse_alarm_codes(frame: Frame) -> list[int] | None:
+    """Active alarm or warning codes (empty list = none), None if not a reply."""
+    payload = data_object_payload(frame, ALARMS_TYPE)
+    if payload is None:
+        return None
+    codes = [int.from_bytes(payload[i : i + 2], "big") for i in range(0, len(payload) - 1, 2)]
+    return [c for c in codes if c]

@@ -159,3 +159,35 @@ def test_max_runtime(monkeypatch):
     number = configs["number/max_runtime_minutes"]
     assert number["command_topic"] == f"{cfg.base_topic}/max_runtime_minutes/set"
     assert configs["switch/max_runtime_enabled"]["state_topic"] == f"{cfg.base_topic}/max_runtime"
+
+
+def test_alarms_and_reset(monkeypatch):
+    cfg = _cfg(monkeypatch)
+    no_alarm = "240df8e70a090000e9010000020000ca1a"
+
+    class AlarmClient(FakeClient):
+        async def write_gatt_char(self, _char, data, response=False):
+            self.sent.append(data.hex())
+            reply = ACK_COMMAND if data[4] == 0x03 else no_alarm
+            asyncio.get_running_loop().call_soon(self.pump._on_notify, None, bytes.fromhex(reply))
+
+    async def go():
+        pump = bridge.Pump(cfg, bus=None)
+        pump.client = AlarmClient(pump)
+        pump._char = object()
+        pump.address = 0xE7
+        alarms = await pump.alarms()
+        assert alarms == {
+            "alarm": "None",
+            "alarm_codes": [],
+            "warning": "None",
+            "warning_codes": [],
+            "active": "OFF",
+        }
+        assert await pump.reset_alarm() is True
+        assert pump.client.sent[-1] == "2705e7f8038102a503"
+
+    asyncio.run(go())
+    configs = bridge.discovery_configs(cfg, {})
+    assert configs["button/reset_alarm"]["command_topic"] == f"{cfg.base_topic}/reset_alarm/set"
+    assert configs["sensor/alarm"]["state_topic"] == f"{cfg.base_topic}/alarms"

@@ -730,6 +730,41 @@ class GrundfosDevice:
                 return True
         return False
 
+    async def read_alarms(self) -> dict[str, Any]:
+        """Read the active alarm and warning codes."""
+        if self.pump_address is None:
+            return self._data
+        for key, obj in (
+            ("alarm_codes", genibus.ALARMS_OBJECT),
+            ("warning_codes", genibus.WARNINGS_OBJECT),
+        ):
+            reply = await self.request(genibus.data_object_request(self.pump_address, obj))
+            codes = genibus.parse_alarm_codes(reply) if reply else None
+            if codes is None:
+                _LOGGER.debug("No usable %s reply from the pump: %s", key, reply)
+                continue
+            self._data[key] = codes
+        return self._data
+
+    async def reset_alarm(self) -> bool | None:
+        """Send the GENIBus alarm reset.
+
+        True if ACKed, False if the pump rejected it, None if no reply came
+        in time (Bluetooth can be slow; re-read the alarms to see if it took).
+        """
+        if self.pump_address is None:
+            raise RuntimeError("Handshake has not been done")
+        reply = await self.request(
+            genibus.command(self.pump_address, genibus.CMD_RESET_ALARM), timeout=SET_TIMEOUT
+        )
+        if reply is None:
+            _LOGGER.warning("No reply to the alarm reset")
+            return None
+        if genibus.is_ack(reply, genibus.CLASS_COMMAND):
+            return True
+        _LOGGER.warning("Pump rejected the alarm reset: %s", reply)
+        return False
+
     async def set_enabled(self, enabled: bool) -> bool:
         """Enable (START) or disable (STOP) the pump. Returns True if ACKed."""
         if self.pump_address is None:
