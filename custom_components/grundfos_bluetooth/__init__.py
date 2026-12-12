@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_ADDRESS, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import CONF_ADDRESS, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
 from .const import DOMAIN, PENDING_DEVICES
@@ -41,6 +41,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Register reload listener
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+
+    # Disconnect cleanly when Home Assistant stops. BlueZ otherwise keeps the
+    # link open, and the pump (one connection only) stops advertising.
+    async def _disconnect_on_stop(_event: Event) -> None:
+        if coordinator.device:
+            await coordinator.device.disconnect()
+
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _disconnect_on_stop))
 
     return True
 
