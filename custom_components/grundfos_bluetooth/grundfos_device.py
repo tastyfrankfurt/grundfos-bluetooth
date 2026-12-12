@@ -501,20 +501,30 @@ class GrundfosDevice:
                 await client.write_gatt_char(self._write_char, command, response=False)
                 _LOGGER.debug("✅ Command sent successfully")
 
-                # Wait for response if requested
+                # Wait for response if requested. Only accept a reply that
+                # answers this request's class: a late reply to an earlier
+                # request (e.g. a keep-alive) must not be taken as the answer.
                 if wait_for_response:
-                    try:
-                        _LOGGER.debug("⏳ Waiting up to %.1fs for response...", timeout)
-                        response = await asyncio.wait_for(
-                            self._response_queue.get(), timeout=timeout
-                        )
-                        _LOGGER.debug("✅ Got response: %s", response)
-                        return response
-                    except asyncio.TimeoutError:
-                        _LOGGER.warning(
-                            "⏱️ Timeout waiting for response to command %s", command.hex()
-                        )
-                        return None
+                    want = genibus.request_class(command)
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + timeout
+                    while True:
+                        remaining = deadline - loop.time()
+                        if remaining <= 0:
+                            _LOGGER.warning(
+                                "⏱️ Timeout waiting for response to command %s", command.hex()
+                            )
+                            return None
+                        try:
+                            response = await asyncio.wait_for(
+                                self._response_queue.get(), timeout=remaining
+                            )
+                        except asyncio.TimeoutError:
+                            continue
+                        if want is None or any(a.klass == want for a in response.apdus):
+                            _LOGGER.debug("✅ Got response: %s", response)
+                            return response
+                        _LOGGER.debug("Skipping unrelated reply %s", response)
 
                 return None
 
@@ -609,8 +619,9 @@ class GrundfosDevice:
         reply = await self.request(genibus.status_request(self.pump_address))
         status = genibus.parse_status(reply) if reply else None
         if status is None:
-            _LOGGER.debug("No usable status reply: %s", reply)
+            _LOGGER.warning("No usable status reply from the pump: %s", reply)
             return self._data
+        _LOGGER.debug("Pump status S1/S2: %s -> %s", status.raw, status)
         self._data.update(
             enabled=status.enabled,
             demand=status.demand,

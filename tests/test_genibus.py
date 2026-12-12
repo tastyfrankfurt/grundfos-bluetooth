@@ -90,3 +90,16 @@ def test_status_bits():
 def test_command_ack():
     frame = genibus.parse_frame(genibus.build_frame(0xF8, [genibus.Apdu(3, 0)]))
     assert genibus.is_ack(frame, genibus.CLASS_COMMAND)
+
+
+def test_status_accepts_other_byte_before_a4() -> None:
+    # Only the 0xA4 sub id is checked, like the forum ESPHome controller.
+    apdu = genibus.Apdu(genibus.CLASS_DATA_OBJECT, 0, bytes.fromhex("005ba40300000b4003"))
+    frame = genibus.build_frame(0xF8, [apdu], 0xE7)
+    st = genibus.parse_status(genibus.parse_frame(frame))
+    assert st is not None and st.enabled and st.demand and st.running
+
+
+def test_request_class() -> None:
+    assert genibus.request_class(genibus.command(0xE7, genibus.CMD_START)) == genibus.CLASS_COMMAND
+    assert genibus.request_class(genibus.status_request(0xE7)) == genibus.CLASS_DATA_OBJECT
