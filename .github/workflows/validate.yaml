@@ -7,6 +7,10 @@ on:
     - cron: "0 0 * * 1"
   workflow_dispatch:
 
+# Read-only by default; the release job asks for contents: write itself.
+permissions:
+  contents: read
+
 jobs:
   # HACS validation lives in hacs.yml. Hassfest lives in hassfest.yml and is
   # called here as well, because the release job below must wait for it.
