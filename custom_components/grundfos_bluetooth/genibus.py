@@ -148,37 +148,83 @@ def decode_ascii(data: bytes) -> str:
     return data.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
 
 
+MAX_FRAME_LEN = 0xFF + 4
+# Bytes we keep while waiting for a frame to complete. Twice the largest frame
+# leaves room for a broken frame followed by a whole good one.
+MAX_BUFFER_LEN = 2 * MAX_FRAME_LEN
+
+
+def _is_start(byte: int) -> bool:
+    return byte in (START_REQUEST, START_REPLY)
+
+
 class FrameAssembler:
-    """Join BLE notifications into whole frames.
+    """Join BLE notifications into whole, CRC-checked frames.
 
     Long replies arrive split over several notifications; continuation
     packets carry no header, so we rely on the length byte of the first one.
+
+    The length byte alone is not trusted. If the bytes it covers fail the
+    CRC (a repeated or lost notification, or a start byte that was really
+    data), we do not throw them all away: we look for the next start byte
+    that begins a frame with a good CRC. A frame is only returned once its
+    CRC checks out. Skipped bytes are kept in ``discarded`` for logging.
     """
 
     def __init__(self) -> None:
         self._buf = bytearray()
+        self.discarded: list[bytes] = []
+
+    def _find_frame(self) -> tuple[int, int] | None:
+        """(offset, length) of the first complete frame with a good CRC."""
+        buf = self._buf
+        for i, byte in enumerate(buf):
+            if not _is_start(byte) or i + 2 > len(buf):
+                continue
+            total = buf[i + 1] + 4
+            if total < 6 or i + total > len(buf):
+                continue
+            if crc16(buf[i + 1 : i + total - 2]) == int.from_bytes(
+                buf[i + total - 2 : i + total], "big"
+            ):
+                return i, total
+        return None
 
     def feed(self, chunk: bytes) -> list[bytes]:
+        """Add a notification; return the frames it completed (CRC checked)."""
         self._buf += chunk
+        self.discarded = []
         frames: list[bytes] = []
-        while self._buf:
-            if self._buf[0] not in (START_REQUEST, START_REPLY):
-                # Lost sync: drop bytes until the next plausible start byte.
-                nxt = next(
-                    (i for i, b in enumerate(self._buf) if b in (START_REQUEST, START_REPLY)),
-                    len(self._buf),
-                )
-                del self._buf[:nxt]
-                continue
-            total = frame_length(self._buf)
-            if total is None or len(self._buf) < total:
+        while True:
+            found = self._find_frame()
+            if found is None:
                 break
-            frames.append(bytes(self._buf[:total]))
-            del self._buf[:total]
+            offset, total = found
+            if offset:
+                self.discarded.append(bytes(self._buf[:offset]))
+            frames.append(bytes(self._buf[offset : offset + total]))
+            del self._buf[: offset + total]
+        self._trim()
         return frames
+
+    def _trim(self) -> None:
+        # Bytes before the first start byte can never be part of a frame.
+        first = next((i for i, b in enumerate(self._buf) if _is_start(b)), len(self._buf))
+        # A start byte whose frame is complete but failed the CRC can only be
+        # rescued by a later start byte; a buffer that keeps growing without
+        # a good frame is junk. Drop from the front until it fits.
+        while len(self._buf) - first > MAX_BUFFER_LEN:
+            first = next(
+                (i for i in range(first + 1, len(self._buf)) if _is_start(self._buf[i])),
+                len(self._buf),
+            )
+        if first:
+            self.discarded.append(bytes(self._buf[:first]))
+            del self._buf[:first]
 
     def reset(self) -> None:
         self._buf.clear()
+        self.discarded = []
 
 
 # --- Control (class 3 commands) -------------------------------------------
