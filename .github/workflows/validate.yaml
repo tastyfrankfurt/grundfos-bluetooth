@@ -8,19 +8,10 @@ on:
   workflow_dispatch:
 
 jobs:
-  hacs:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: hacs/action@main
-        with:
-          category: integration
-
+  # HACS validation lives in hacs.yml. Hassfest lives in hassfest.yml and is
+  # called here as well, because the release job below must wait for it.
   hassfest:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: home-assistant/actions/hassfest@master
+    uses: ./.github/workflows/hassfest.yml
 
   # Ruff is advisory for now: the existing code has lint and format findings.
   # Once a ruff format / ruff check --fix pass has landed, delete
