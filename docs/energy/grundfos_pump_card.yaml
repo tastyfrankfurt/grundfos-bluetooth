@@ -1,0 +1,60 @@
+# Dashboard card for the Grundfos pump: today's energy, the last 24 hours of
+# power, and a date picker (with back/forward arrows) to step through earlier days.
+# Built-in cards only. Paste into a dashboard: Edit > Add card > Manual.
+# Needs grundfos_pump_energy.yaml (the package) for the power and energy sensors.
+# Replace the entity IDs if yours differ (see the package file).
+type: vertical-stack
+cards:
+  - type: horizontal-stack
+    cards:
+      - type: statistic
+        name: Energy today
+        entity: sensor.garden_pump_energy
+        stat_type: change
+        period:
+          calendar:
+            period: day
+      - type: statistic
+        name: Yesterday
+        entity: sensor.garden_pump_energy
+        stat_type: change
+        period:
+          calendar:
+            period: day
+            offset: -1
+      - type: entity
+        name: Running today
+        entity: sensor.garden_pump_running_time_today
+  - type: history-graph
+    title: Last 24 hours
+    hours_to_show: 24
+    entities:
+      - entity: sensor.garden_pump_power
+        name: Power
+      - entity: binary_sensor.garden_pump_motor_running
+        name: Motor
+      # The pump has no temperature sensor. To plot one of your own, add e.g.
+      # - entity: sensor.outdoor_temperature
+  - type: energy-date-selection
+    collection_key: garden_pump
+  - type: statistics-graph
+    title: Energy used
+    entities:
+      - entity: sensor.garden_pump_energy
+        name: Energy
+    stat_types:
+      - change
+    chart_type: bar
+    energy_date_selection: true
+    collection_key: garden_pump
+  - type: statistics-graph
+    title: Power
+    entities:
+      - entity: sensor.garden_pump_power
+        name: Power
+    stat_types:
+      - mean
+      - max
+    chart_type: line
+    energy_date_selection: true
+    collection_key: garden_pump

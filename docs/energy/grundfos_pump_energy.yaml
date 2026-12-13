@@ -1,0 +1,72 @@
+# Estimated power and energy for a Grundfos SCALA1, as a Home Assistant package.
+#
+# The SCALA1 has no power meter or temperature sensor and reports neither over
+# Bluetooth. What it does keep is an exact lifetime running-time counter, so this
+# package turns running time into energy using the pump's running power, which
+# you set in the "Garden pump running power" helper (default 750 W, the SCALA1
+# 3-45 rated input). A smart plug reading of the pump while it runs gives the
+# best figure. Changing it only affects energy counted from then on.
+#
+# Entity IDs below are for the MQTT bridge with PUMP_NAME=Garden pump. If you use
+# the Bluetooth integration directly, or a different name, replace:
+#   sensor.garden_pump_total_running_time   ->  sensor.total_running_time
+#   binary_sensor.garden_pump_motor_running ->  binary_sensor.motor_running
+# (check Settings > Entities for the exact IDs).
+#
+# Install: put this file in /config/packages/ and add to configuration.yaml
+#   homeassistant:
+#     packages: !include_dir_named packages
+# then restart Home Assistant.
+
+input_number:
+  garden_pump_running_power:
+    name: Garden pump running power
+    icon: mdi:flash
+    min: 50
+    max: 2000
+    step: 5
+    initial: 750
+    unit_of_measurement: W
+    mode: box
+
+template:
+  # Power: the running power while the motor runs, 0 W otherwise.
+  - sensor:
+      - name: Garden pump power
+        unique_id: garden_pump_power_estimated
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        icon: mdi:flash
+        availability: "{{ has_value('binary_sensor.garden_pump_motor_running') }}"
+        state: >
+          {{ states('input_number.garden_pump_running_power') | float(0)
+             if is_state('binary_sensor.garden_pump_motor_running', 'on') else 0 }}
+
+  # Energy: each time the pump's running-time counter moves, adds
+  # (new running hours - last running hours) x running power. Running time while
+  # Home Assistant or the bridge was offline is still counted when the pump comes
+  # back, because the last counter value is kept in the running_hours attribute.
+  - triggers:
+      - trigger: state
+        entity_id: sensor.garden_pump_total_running_time
+    sensor:
+      - name: Garden pump energy
+        unique_id: garden_pump_energy_estimated
+        unit_of_measurement: kWh
+        device_class: energy
+        state_class: total_increasing
+        icon: mdi:lightning-bolt
+        state: >
+          {% set new = states('sensor.garden_pump_total_running_time') | float(none) %}
+          {% set last = this.attributes.get('running_hours') %}
+          {% set total = this.state | float(0) %}
+          {% if new is not none and last is number and new >= last %}
+            {{ (total + (new - last) * states('input_number.garden_pump_running_power') | float(0) / 1000) | round(4) }}
+          {% else %}
+            {{ total }}
+          {% endif %}
+        attributes:
+          running_hours: >
+            {% set new = states('sensor.garden_pump_total_running_time') | float(none) %}
+            {{ new if new is not none else this.attributes.get('running_hours') }}

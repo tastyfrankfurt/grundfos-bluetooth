@@ -11,6 +11,7 @@ This custom component allows you to integrate Grundfos water pumps (only tested 
 - Read pump model, serial number, and firmware version
 - Control pump operations (work in progress)
 - Native Home Assistant integration with config flow
+- Dashboard card for estimated power and daily energy use: see [docs/energy](docs/energy/README.md)
 
 ## Installation
 
