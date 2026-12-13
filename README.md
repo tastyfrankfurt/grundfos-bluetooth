@@ -1,9 +1,16 @@
 # Grundfos Bluetooth Integration for Home Assistant
 
-![GitHub release (latest by date)](https://img.shields.io/github/v/release/tastyfrankfurt/grundfos-bluetooth)
-![GitHub](https://img.shields.io/github/license/tastyfrankfurt/grundfos-bluetooth)
+[![CI](https://github.com/tastyfrankfurt/grundfos-bluetooth/actions/workflows/validate.yaml/badge.svg)](https://github.com/tastyfrankfurt/grundfos-bluetooth/actions/workflows/validate.yaml)
+[![HACS](https://github.com/tastyfrankfurt/grundfos-bluetooth/actions/workflows/hacs.yml/badge.svg)](https://github.com/tastyfrankfurt/grundfos-bluetooth/actions/workflows/hacs.yml)
+[![Hassfest](https://github.com/tastyfrankfurt/grundfos-bluetooth/actions/workflows/hassfest.yml/badge.svg)](https://github.com/tastyfrankfurt/grundfos-bluetooth/actions/workflows/hassfest.yml)
+[![Security](https://github.com/tastyfrankfurt/grundfos-bluetooth/actions/workflows/security.yaml/badge.svg)](https://github.com/tastyfrankfurt/grundfos-bluetooth/actions/workflows/security.yaml)
+[![Release](https://img.shields.io/github/v/release/tastyfrankfurt/grundfos-bluetooth?sort=semver)](https://github.com/tastyfrankfurt/grundfos-bluetooth/releases)
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories/)
+[![License: MIT](https://img.shields.io/github/license/tastyfrankfurt/grundfos-bluetooth)](LICENSE)
 
 This custom component allows you to integrate Grundfos water pumps (only tested with SCALA series) with Home Assistant via Bluetooth Low Energy (BLE).
+
+> **Disclaimer:** This project has nothing to do with Grundfos. It is an independent, community-made integration and is not affiliated with, endorsed by, or supported by Grundfos. "Grundfos" and "SCALA" are trademarks of their respective owner.
 
 ## Features
 
