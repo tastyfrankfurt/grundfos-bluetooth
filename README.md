@@ -120,7 +120,3 @@ SOFTWARE.
 ```
 
 Grundfos is a trademark of Grundfos Holding A/S.
-
-## Credits
-
-Protocol reverse-engineered from btsnoop HCI captures of the official Grundfos app.
