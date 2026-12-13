@@ -64,6 +64,14 @@ class GrundfosDevice:
         self._response_queue: asyncio.Queue = asyncio.Queue()
         self._notification_count = 0
         self._assembler = genibus.FrameAssembler()
+        # Bumped on every connect. A BleakClient that was never disconnected
+        # (e.g. after a failed connect or a dropped write) keeps its BlueZ
+        # watcher and still delivers notifications, so each stale client
+        # would feed every packet into the assembler again. Only the handler
+        # made for the current connection may feed it.
+        self._generation = 0
+        self._stale_warned = False
+        self._dropped_clients: list[BleakClient] = []
         self.pump_address: int | None = None
         # Which step of connect() failed last: connect, pair, notify, handshake
         self.last_error: str | None = None
@@ -88,6 +96,13 @@ class GrundfosDevice:
         press (BlueZ re-encrypts the link with the stored key).
         """
         self.last_error = "connect"
+        # Drop any earlier client first so it cannot keep delivering
+        # notifications next to the new one.
+        await self._release_client()
+        self._generation += 1
+        self._stale_warned = False
+        self._assembler.reset()
+        handler = self._make_notification_handler(self._generation)
         try:
             _LOGGER.info(
                 "Attempting to connect to %s (name: %s)",
@@ -170,10 +185,7 @@ class GrundfosDevice:
                         )
 
                     _LOGGER.debug("Starting notifications on %s", self._notify_char.uuid)
-                    _LOGGER.debug("Notification handler: %s", self._notification_handler)
-
-                    # Use the characteristic object directly
-                    await client.start_notify(self._notify_char, self._notification_handler)
+                    await client.start_notify(self._notify_char, handler)
                     _LOGGER.info("✅ Started notifications on %s", self._notify_char.uuid)
 
                     # The app enables notifications on every characteristic of
@@ -214,7 +226,26 @@ class GrundfosDevice:
             _LOGGER.error(
                 "Failed to connect to device %s: %s", self.ble_device.address, ex, exc_info=True
             )
+            await self._release_client()
             return False
+
+    async def _release_client(self) -> None:
+        """Disconnect and forget the current BleakClient, if any.
+
+        Disconnecting is what removes bleak's BlueZ watcher for the client;
+        just dropping the reference leaves it delivering notifications.
+        """
+        clients = [*self._dropped_clients, self.client]
+        self._dropped_clients = []
+        self.client = None
+        self._generation += 1  # Silence the old handler straight away
+        for client in clients:
+            if client is None:
+                continue
+            try:
+                await client.disconnect()
+            except Exception as ex:  # noqa: BLE001 - best effort cleanup
+                _LOGGER.debug("Error releasing old BLE client: %s", ex)
 
     def _ignore_notification(self, sender, data: bytearray) -> None:
         _LOGGER.debug("Notification on secondary characteristic %s: %s", sender, bytes(data).hex())
@@ -364,6 +395,22 @@ class GrundfosDevice:
                 self.write_char_uuid,
             )
 
+    def _make_notification_handler(self, generation: int) -> Callable[[Any, bytearray], None]:
+        """Notification handler that only works while ``generation`` is current."""
+
+        def handler(sender, data: bytearray) -> None:
+            if generation != self._generation:
+                if not self._stale_warned:
+                    self._stale_warned = True
+                    _LOGGER.warning(
+                        "Ignoring notifications from an old Bluetooth connection to %s",
+                        self.ble_device.address,
+                    )
+                return
+            self._notification_handler(sender, data)
+
+        return handler
+
     def _notification_handler(self, sender, data: bytearray) -> None:
         """Handle notifications from the device.
 
@@ -379,10 +426,13 @@ class GrundfosDevice:
             bytes(data).hex(),
         )
 
-        for raw in self._assembler.feed(bytes(data)):
+        frames = self._assembler.feed(bytes(data))
+        for junk in self._assembler.discarded:
+            _LOGGER.debug("Skipped bytes that are not part of a good frame: %s", junk.hex())
+        for raw in frames:
             try:
                 frame = genibus.parse_frame(raw)
-            except ValueError as ex:
+            except ValueError as ex:  # The assembler already checked the CRC
                 _LOGGER.warning("Dropping bad GENIBus frame %s: %s", raw.hex(), ex)
                 continue
 
@@ -535,7 +585,9 @@ class GrundfosDevice:
 
             except BleakError as ex:
                 _LOGGER.error("Failed to send command via BLE: %s", ex, exc_info=True)
-                # Mark as disconnected
+                # Mark as disconnected. Keep the client so the next connect()
+                # can disconnect it; otherwise its notifications keep coming.
+                self._dropped_clients.append(client)
                 self.client = None
                 raise RuntimeError(f"BLE write failed: {ex}") from ex
 

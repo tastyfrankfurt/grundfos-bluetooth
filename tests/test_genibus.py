@@ -221,3 +221,74 @@ def test_reset_ack_and_reject():
     assert not genibus.is_ack(
         _frame("24" + reject.hex() + genibus.crc16(reject).to_bytes(2, "big").hex()), 3
     )
+
+
+# --- Repeated notifications (Home Assistant log, 2026-12-13) ---------------
+# Each poll logged the same reply dropped several times, e.g. three times
+# "2416f8e70a120001a40300000b810800000000002416f8e70a12: CRC mismatch".
+# That is exactly what happens when every BLE notification is delivered six
+# times (old Bluetooth clients still subscribed): the length byte then cuts a
+# "frame" out of the first packet and a copy of itself.
+STATUS_PART_1 = bytes.fromhex("2416f8e70a120001a40300000b81080000000000")
+STATUS_PART_2 = bytes.fromhex("00000000fa90")
+
+
+def _feed_repeated(asm, chunks, times):
+    frames = []
+    for chunk in chunks:
+        for _ in range(times):
+            frames += asm.feed(chunk)
+    return frames
+
+
+def test_repeated_notifications_still_give_the_reply():
+    for times in (2, 3, 6):
+        asm = genibus.FrameAssembler()
+        frames = _feed_repeated(asm, [STATUS_PART_1, STATUS_PART_2], times)
+        assert frames == [STATUS_PART_1 + STATUS_PART_2], times
+        st = genibus.parse_status(genibus.parse_frame(frames[0]))
+        assert st.enabled and not st.running
+
+
+def test_logged_bad_frames_are_never_returned():
+    # The exact byte runs from the log: none is a good frame on its own.
+    logged = [
+        "2416f8e70a120001a40300000b810800000000002416f8e70a12",
+        "2427f8e70a230000f80200001c000008ad0000002427f8e70a230000f80200001c000008ad0000002427f8",
+        "2439f8e70a350001a2010000e66b1de0000020002439f8e70a350001a2010000e66b1de000002000"
+        "0000000000000100090000065c0200000000000000",
+        "2439f8e70a350001a2010000e66b1de0000020002439f8e70a350001a2010000e66b1de000002000"
+        "2439f8e70a350001a2010000e66b1de00000200024",
+        "2703c27f070003",
+        "2703c27f7c41c6",
+    ]
+    for hexstr in logged:
+        asm = genibus.FrameAssembler()
+        assert asm.feed(bytes.fromhex(hexstr)) == [], hexstr
+
+
+def test_start_byte_inside_data_does_not_hide_the_next_reply():
+    # "2703c27f7c41c6" in the log is the tail of the counters reply (powered
+    # on seconds 0x03c27f7c + CRC) read as a frame because 0x27 is also the
+    # request start byte. Junk like that, or a start byte promising a long
+    # frame, must not block the next good reply.
+    asm = genibus.FrameAssembler()
+    assert asm.feed(bytes.fromhex("2703c27f7c41c6")) == []
+    assert asm.feed(bytes.fromhex("27f8e70a23")) == []  # "frame" of 252 bytes
+    frames = asm.feed(STATUS_PART_1) + asm.feed(STATUS_PART_2)
+    assert frames == [STATUS_PART_1 + STATUS_PART_2]
+
+
+def test_two_replies_in_one_notification():
+    connect_reply = bytes.fromhex("2407f8e7020339010041cf")
+    asm = genibus.FrameAssembler()
+    frames = asm.feed(connect_reply + STATUS_PART_1) + asm.feed(STATUS_PART_2)
+    assert frames == [connect_reply, STATUS_PART_1 + STATUS_PART_2]
+
+
+def test_buffer_does_not_grow_without_bound():
+    asm = genibus.FrameAssembler()
+    for _ in range(100):
+        asm.feed(STATUS_PART_1)
+    assert len(asm._buf) <= genibus.MAX_BUFFER_LEN
+    assert asm.feed(STATUS_PART_1 + STATUS_PART_2) == [STATUS_PART_1 + STATUS_PART_2]
